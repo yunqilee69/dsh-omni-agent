@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "OmniAgent 功能看板",
+    "description": "多代理功能流水线：主代理拆工单，开发与验收代理各自在独立 worktree 工作，被打回会自动唤醒原开发者，需要人决策的工单单独排队而不阻塞其它工单，合并完成后给出可直接发起 MR 的分支。",
+    "detail": "docs/DETAIL.md"
+  }
+}

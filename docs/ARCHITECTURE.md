@@ -1,0 +1,381 @@
+# OmniAgent 架构与实现说明
+
+本文说明 OmniAgent 插件**要解决什么问题、用了 DSH 的哪些原生能力、哪些没有用、以及代码是怎么组织的**。面向想改它、审它、或者判断该不该用它的人。
+
+- 安装位置：`/Volumes/DevDisk/project/OmniAgent`
+- 包名：`@omniagent/omni-agent`
+- 形态：一个 bundle，含 **1 条 Host 行** + **1 个智能体模式（agent preset）**
+
+---
+
+## 1. 它是什么，不是什么
+
+**是**：一个把"多代理协作开发"固化成状态机的模式。主代理拆工单、派开发/验收子代理、合并、交 MR；插件负责记住谁负责哪张单、在哪个 worktree、哪一步该通知谁、失败怎么退回。
+
+**不是**：
+
+- 不是无人值守流水线（提交后的验收触发、MR 创建、外部测试仍需主代理或人推动）；
+- 不是沙箱（worktree 只是建议写域）；
+- 不是官方 Team 模式的包装（见第 3 节，两者是不同层次的东西）。
+
+---
+
+## 2. 为什么需要它：可靠性缺口
+
+如果只给主代理一堆普通 `subagent` 工具，让它"自己记得"派单和验收，会稳定地出现四类失败：
+
+| 失败 | 后果 |
+|---|---|
+| 开发完成了但没人通知验收方 | 工单静默停住 |
+| 验收打回后没人通知原开发者 | 返工丢失，或换人重做 |
+| 两个人同时改同一张单 | 互相覆盖，且无冲突检测 |
+| 一张单卡住等人 | 整个队列停摆 |
+
+这四件事都有一个共同点：**它们的正确性不能在模型脑子里，必须落在数据结构和副作用里**。OmniAgent 的做法是把它们变成：状态机 + 版本号 + 由插件发起的消息投递 + 工单级的人工队列。
+
+---
+
+## 3. 与官方能力的关系（重点）
+
+DSH 里有两个容易和它混淆的现成能力，这里说清楚边界。
+
+### 3.1 用了哪些官方能力
+
+| 官方能力 | 在 OmniAgent 里的用途 | 代码位置 |
+|---|---|---|
+| `ctx.subagents.startActivation()` | 插件自己派开发/验收子代理（`provider: 'spawn'`），带角色模型和提示词 | `service.js` `spawn()` |
+| `ctx.subagents.sendMessage()` | 状态迁移后主动通知下一步该动的代理；`running` 下一步收到、`idle` 起新 turn、已销毁的**冷恢复** | `service.js` `flush()` / `wake()` |
+| `ctx.agents.get()` | 判断绑定代理是否还活着 | `service.js` |
+| `ctx.sessions.subagentAddress()` | 把工单里的 `ownerSessionId` / `reviewerSessionId` 解析成可直接打开的子会话地址 | `client.js` `openAgent()` |
+| `ctx.sessions.refresh()` | 列表里还没有该子会话时刷新一次再解析 | `client.js` `openAgent()` |
+| `ctx.uiWorkspace.openSession(address)` | **点击开发者/验收者名字，跳到对应子智能体对话** | `client.js` `openAgent()` |
+| 客户端 locale 服务 | 面板与入口文案跟随界面语言（中/英） | `client.js` `ctx.locale.register()` |
+| 右侧栏 slot + tab 注册 | 面板作为右侧栏标签页 | `client.js` |
+| bundle / agent preset 机制 | 安装、模式选择、只在该模式下暴露工具 | `cordis.patch.yml` |
+| Web 路由 | 面板数据接口 `/omniagent/api/*` | `service.js` `ctx.inject(['webServer'], …)` |
+
+一句话：**派代理、发消息、跳转、本地化都是官方原语，OmniAgent 没有重造这些**。
+
+### 3.2 没有用哪些，为什么
+
+**没有用 `dsh-agent-team` 的共享任务板（`team_task_*`，也就是界面上那个"启用智能体团队协作"开关）。**
+
+官方 Team 提供的是：共享任务板、四态任务（pending / in_progress / completed / deleted）、CAS 归属、依赖、写域提示。它的定位是"让一组代理分工并跟踪共享工作"。
+
+OmniAgent 需要的东西它不提供，而且是官方文档明确写出来的边界：
+
+> Team does not create isolated working directories, coordinate across processes, or automatically release task owners.
+
+具体差在这几项：
+
+| OmniAgent 需要 | Team 任务板 | 结论 |
+|---|---|---|
+| 每张单独立 worktree / 分支 | 成员共享一个 checkout | 必须自己建 |
+| 验收门禁（只有验收方能 accept/reject，owner 不能自审） | 无验收角色概念 | 必须自己写 |
+| 打回后唤醒**原开发者、同一 worktree** | 任务是通用状态，没有"打回"语义 | 必须自己做 |
+| 合并队列、冲突回滚、合并提交 | 不碰 git | 必须自己做 |
+| 人工队列只冻结一张单 | 任务卡住就是卡住，没有"待人工"状态与恢复路径 | 必须自己做 |
+| 跨会话的持久看板 | 任务板是会话级日志派生 | 必须自己存 |
+
+所以 OmniAgent 自己定义了一套**工单模型**，但复用了 Team 相同的两个思想：**CAS 版本号**（`expected_revision`）和**显式状态迁移表**。
+
+### 3.3 那官方 Team 什么时候该用
+
+- 只是想让几个代理分工、互相看得见进度、互相发消息 → 直接开 Team 模式，不要装这个插件。
+- 需要"隔离目录 + 验收门禁 + 打回返工 + 合并出 MR" → 用 OmniAgent。
+- 两者可以同时装：Team 管会话内协作，OmniAgent 管跨会话的交付流。OmniAgent 不依赖 Team 开关，Team 关闭时它照常工作。
+
+---
+
+## 4. 两行架构（最容易困惑的地方）
+
+```
+@omniagent/omni-agent
+├── omniagent-board      ← Host 行（包根）：工单存储、通知、worktree、合并、面板 API
+└── preset-omniagent     ← 智能体模式：只挂 ./tools 的工具 + 系统提示
+        └── @omniagent/omni-agent/tools
+```
+
+为什么必须拆成两行：
+
+1. **工具必须在模式里**。否则 standard 会话也会看到 14 个 `feature_*` 工具，等于把流程泄漏到所有对话。
+2. **面板必须在 Host 里**。看板要跨会话常驻；而且 DSH 的客户端模块扫描**只认包根行**，子路径行（如 `…/service`）不会被当作 client row。所以包根必须是 Host，工具只能放 `./tools` 子路径。
+
+两半在同一进程内用 `lib/runtime.js` 交接（Node 按真实路径缓存 ESM，两行拿到同一个对象）：
+
+```
+Host 行 apply()  →  runtime.board = api
+preset 行 apply() →  const api = runtime.board
+```
+
+---
+
+## 5. 数据模型与状态机
+
+工单存在一个 JSON 文件里（默认 `~/.omniagent/board.json`，可配置），写入是 **写临时文件 + rename** 的原子替换。
+
+```ts
+Ticket {
+  id, title, acceptance: [{ id, text }], files: []
+  phase, revision
+  owner:  { sessionId, name } | null      // 开发者
+  reviewer: { sessionId, name } | null    // 验收者
+  branch, worktree, baseCommit
+  submissions: [{ revision, summary, selfTest, commit }]
+  rejections:  [{ revision, failed: [criterionId], evidence }]
+  human: { kind, question, options, answer, resumeTo } | null
+  outbox: [{ id, role, targetSessionId, text, attempts }]
+  mergeCommit
+  history: [{ from, to, actor, action }]
+}
+```
+
+九个阶段：
+
+```
+specified → developing → review_pending → accepted → merging → merged
+                 ↑              ↓
+                 └── changes_requested
+awaiting_human（旁路，只冻结自己）   aborted（终态）
+```
+
+迁移表写死在 `lib/board.js` 的 `ALLOWED_FROM` / `NEXT_PHASE`，非法跳转直接抛错。三条硬约束：
+
+- **CAS**：每次修改必须带 `expected_revision`，过期拒绝；
+- **归属**：只有 owner 能 submit / escalate；owner 不能验收自己的单；
+- **证据**：打回只能引用工单里已有的验收标准 id。
+
+---
+
+## 6. 通知系统（这是核心，也是最容易被误解的部分）
+
+通知**不是**模型自己 `send_message`，而是状态迁移的副作用：
+
+```
+transition() 成功
+  → 按迁移表生成 notice（收件人 = 下一步该动的角色）
+  → 写进 ticket.outbox
+  → flush() 立即投递：ctx.subagents.sendMessage(lead, target, [text])
+  → 投递成功才从 outbox 删除
+```
+
+投递语义（官方 `sendMessage` 行为）：
+
+- `running` 的目标：下一步收到；
+- `idle` 的目标：起一个新 turn；
+- 已经销毁但可恢复的目标：**冷恢复**后收到。
+
+失败处理：
+
+- 可判定的永久失败（`subagent/not-resumable`、`subagent/delivery-unavailable`、`UNAUTHORIZED`、`NOT_RESUMABLE`）：**丢弃这条 notice**，并把工单转入 `awaiting_human(kind: incident)`，附原因。丢弃是关键——保留它会让人工答复后再次触发同一条失败，形成死循环。
+- 其它失败：保留在 outbox，最多重试 3 次，之后同样转人工。
+- 后台每 20 秒扫一次未投递的 notice（可配置）。
+
+`raiseDeliveryIncident()` 会把工单置为 `awaiting_human`，`resumeTo` 记住原阶段，人工答复后回到原阶段，并**不再往开发者发"人工答复"**（那是给验收环节的）。
+
+---
+
+## 7. worktree、提交与合并
+
+| 动作 | 实现 | 保证 |
+|---|---|---|
+| 建分支和目录 | `git worktree add -b feat-<id> <dir> develop` | 每单独立 |
+| 提交 | `feature_submit` 先 `git add -A && commit`（工作区脏时），记录 commit | 不会出现"通过了但分支是空的" |
+| 合并 | 在专用 `_integration` worktree 上 `merge --no-ff` | 保留合并点 |
+| 冲突 | `merge --abort`，返回原因，工单转人工 | develop 和工作区原样不动 |
+| 并发 | 进程内 promise 链，一次只合一张单 | 不会交错写 git |
+
+`feature_merge` 还会检查分支相对 `baseCommit` 有没有新提交，没有就拒绝——这是对"空合并"的二次防护。
+
+---
+
+## 8. 面板：一个对话一个看板 + 一个总览
+
+看板数据按**创建工单的会话**归属：
+
+- `feature_specify` 记录 `sessionId = 调用它的会话（root）`；
+- 右侧栏面板只请求自己会话的工单：`/omniagent/api/board?session=<id>`；
+- 左侧栏多一个「看板总览」入口（`main` 页 + `sidebar.panellist` 图标），列出**所有有工单的会话**及数量，点一行跳到该对话。
+
+实现上是两个 slot 注册，模式与官方 `dsh-context` 一致：
+
+```js
+ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: TAB_ID, locale: NS, inject }, Overview))
+ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: TAB_ID, order: 40, label, locale: NS }, Icon))
+ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID, locale: NS, inject }, Board))
+```
+
+总览数据来自 `/omniagent/api/boards`，会话标题从 `ctx.sessions.list` 快照解析。
+
+工单行显示**创建时间**和**最后更新时间**，并提供一个**继续**按钮：进程被终止、模型报错、通知没送到时，点一下就让该动的那个角色接着做（见第 9 节），不需要主代理再判断一次。
+
+## 9. 辅助对话与「继续」
+
+**辅助对话**（面板右上角）是一个**可继续追问的 fork 子代理**，显示在右侧栏，不进左侧会话列表：
+
+```
+POST /omniagent/api/aux { sessionId }
+  → Host 取该会话的 live agent（ctx.agents.get）
+  → ctx.subagents.startActivation({ provider: 'fork', parent: agent, … })
+  → 记录 childId，返回
+客户端：
+  → ctx.sessions.subagentAddress(childId)           // 解析父/子/mode
+  → ctx.sidebarRight.openResource('dsh-resource://subagentchat/session/…', { kind: 'subagentchat' })
+  → 在子代理会话上执行 /compact                      // 压缩的是子代理，主对话不动
+```
+
+为什么用 `fork` 而不是 `spawn`：`dsh-subagent-fork-in-process` 声明 `inheritsParentContext = true`，子代理继承当前对话历史，所以能回答"刚才为什么这么改"；`spawn` 后端是空上下文。子代理默认加入父会话的预设代次，因此**看板的 `feature_*` 工具在辅助对话里同样可用**。
+
+为什么压缩子代理而不是主对话：两者效果等价（子代理拿到的都是摘要后的上下文），但压缩子代理不会改写主对话历史。`/compact` 由客户端在子会话上执行，因为 `ctx.compaction` 服务被隔离在预设的 compaction 组里，Host 行拿不到它。
+
+面板里的「辅助对话」区列出开过的子代理，点「打开」直接回到右侧栏那个标签。
+
+**继续**（工单行）：当 DSH 因为报错/中断停下、但任务没完成时，点它等于「给该动的角色发一条消息让它接着做」：
+
+
+
+状态机知道每张单下一步该谁动，所以「继续」不需要主代理推理：
+
+```
+POST /omniagent/api/continue { ticketId, sessionId }
+  → 如果工单因投递失败停在 awaiting_human(incident)：恢复原阶段，清掉 outbox
+  → 判断当前阶段该谁：review_pending→验收者，developing/changes_requested/specified→开发者
+  → 走和 dispatch 相同的路径：活着的发消息唤醒，没了的重新启动
+```
+
+已经合并或已终止的工单不显示「继续」。它的语义不是"重试一个失败操作"，而是"任务还没完成，让该动的角色接着做"。
+
+## 10. 面板细节
+
+「待你处理」卡片现在会写清楚三件事，避免只剩按钮：
+
+1. **为什么需要你**——`decision`（代理要你拍板）、`review`（验收权交给你）、`incident`（通知没送达）；
+2. **点完之后发生什么**——「你的答复会回传给 <负责人>，工单回到「<阶段>」；只影响这一张单」；
+3. **选项从哪来**——「以下选项由代理提出，点选即作为你的答复」。
+
+`feature_escalate` 的工具描述要求代理用**用户当前使用的语言**写 `question` 和 `options`（中文用户写中文），由测试锁定这条契约。
+
+- 右侧栏标签页，**开始页**入口：「打开 OmniAgent 看板」。
+- 3 秒轮询 `/omniagent/api/board`；决策 `POST /omniagent/api/decide`。
+- 只接受 loopback 来源（`127.0.0.1` / `::1`），但不是鉴权的——本机任何进程都能调用。
+- 按阶段分组；顶部是「待你处理」区（选项按钮 + 自由输入 + 终止）。
+- 文案跟随 DSH 界面语言：阶段、表头、按钮、错误、通知异常解释都有中英两份；工单标题、验收内容、证据、代理名、分支名、路径**保留原文**，避免翻译导致误认。
+- 操作失败时只显示本地化的「操作失败」，原始服务端错误放在可展开的「查看错误详情」里。
+
+---
+
+## 11. 会话列表标记
+
+有看板的会话在左侧会话行前有一个小圆点（`sidebar.session.row.leading`，与官方 `ui-schedule` 的任务标记同一个插槽）。判断依据是 `/omniagent/api/boards` 的快照，15 秒缓存一次，避免每个会话行各发一次请求。
+
+## 12. 跳转到子智能体对话
+
+工单行里的「开发者 / 验收者」是按钮（有下划线、带 `aria-label`）。点击后的路径全部是官方原语：
+
+```
+click
+  → ctx.sessions.subagentAddress(sessionId)     // 已在列表里：直接拿到 address
+  → 拿不到？await ctx.sessions.refresh()         // 冷启动/未加载：刷新一次列表
+  → 再取一次 address
+  → ctx.uiWorkspace.openSession(address)         // 主区域打开该子会话
+```
+
+`address` 是 `{ parentSessionId, childSessionId, mode }`，因此打开的子会话保留正确的面包屑和只读/可继续语义；one-shot 子代理会显示为只读记录，这是官方组件的行为，不是插件拦的。
+
+为什么不用 URL 拼接：子会话的打开需要 address（parent + mode），手拼资源地址会绕过权限与只读判定。这也正是为什么测试要断言 `uiWorkspace.openSession` 收到的对象，而不是断言某个链接字符串。
+
+---
+
+## 13. 角色配置（模型 / 提示词）
+
+`feature_config` 可以按角色设置：
+
+```
+feature_config role=developer provider=omnigate model=deepseek-v4.1-flash reasoning_effort=high prompt="..."
+feature_config role=reviewer  prompt="..."
+```
+
+留空即继承主代理的路由。这些值写在工单文件的 `settings.roles` 里，重启后仍在，并在 `spawn()` 时作为 `agentOptions` 与 prompt 前缀传给子代理。
+
+---
+
+## 14. 一次完整时序
+
+```
+人：给主代理一个目标
+主代理  feature_specify       → 工单 specified
+        feature_dispatch      → 建 worktree，派开发者，developing
+开发者  feature_get → 干活 → feature_submit
+                              → 插件提交改动，review_pending，通知验收方
+主代理  feature_dispatch role=reviewer → 派验收者（已绑定则唤醒）
+验收者  feature_accept / feature_reject
+        ├─ accept  → accepted，通知主代理
+        └─ reject  → changes_requested，**唤醒原开发者**（同一 worktree）
+开发者  再次 feature_claim（复用 worktree）→ 修 → submit
+主代理  feature_merge         → merging → merged，记录 mergeCommit
+        feature_release_status → ready + develop HEAD + MR 标题/正文/命令
+```
+
+任何时刻需要人拍板：`feature_escalate` → 工单 `awaiting_human`，**其它工单继续跑**。
+
+---
+
+## 15. 为什么不让模型"自己调工具完成"
+
+因为下面这些事模型做不可靠、插件做很便宜：
+
+| 事项 | 模型做 | 插件做 |
+|---|---|---|
+| 记住谁负责哪张单 | 靠上下文，长了就丢 | 字段 |
+| 打回后找到原开发者 | 靠名字猜 | `owner.sessionId` |
+| 防止并发覆盖 | 无 | revision CAS |
+| 冲突回滚 | 容易留半合并状态 | `merge --abort` |
+| 卡一张单时不影响其它 | 容易整轮停住 | 状态隔离 |
+
+---
+
+## 16. 会话上下文与看板的关系
+
+看板按会话隔离后，两种需求要分开看：
+
+| 需求 | 做法 | 结果 |
+|---|---|---|
+| 同一批工单，但想甩掉冗长历史 | 会话内压缩 `/compact` | session id 不变，看板还是那一份 |
+| 完全空上下文问问题（确认设计、问实现） | 新开一个会话 | 不会看到旧工单，也不污染旧看板 |
+| 新会话**接着**旧看板干 | 需要「看板移交」 | 当前版本没有 |
+
+第三种是唯一的缺口：因为 `sessionId` 是工单的归属键，新会话天然没有旧看板。两个可选做法：
+
+1. **看板归属从 session 改成 board**（引入 `boardId`，会话加入某个 board）。灵活，但要改数据模型和总览聚合。
+2. **加一个显式移交动作**：在总览里对某个看板点「移交到当前会话」，把 tickets 的 `sessionId` 改写。改动小，语义也直白。
+
+建议先用 `/compact` 解决 90% 的「上下文太长」问题；确实需要换会话继续时，再上第 2 种移交。
+
+## 17. 边界与已知限制
+
+- **worktree 不是沙箱**：子代理的 shell 仍可写到目录外。
+- **面板接口未鉴权**：只限制 loopback。
+- **一个 board 文件只应被一个 Host 使用**：两个进程写同一文件会互相覆盖。
+- **失败通知会丢弃并转人工**：这是为了打断死循环，代价是需要人看一眼。
+- **不能新造 session 事件类型**：所有跨会话状态都在 JSON 文件里，不在会话日志里。
+- **跳转依赖列表已加载**：极端情况下 `refresh()` 也可能拿不到 address，此时按钮无反应（当前实现），后续可加提示。
+- **模式内的工具面较宽**：预设挂了 bash/文件/搜索/子代理等，子代理会继承。
+
+---
+
+## 18. 如何验证
+
+```bash
+cd /Volumes/DevDisk/project/OmniAgent
+npm test        # 28 项
+```
+
+覆盖：状态迁移与 CAS、角色校验、打回重开、通知投递与失败降级、Git 合并与冲突回滚、**工单按会话隔离与总览接口**、**继续接口**、**辅助对话记录**、**会话行标记**、时间显示、中英文案、工单行按钮 → `subagentAddress` → `openSession` 的跳转路径、以及总览行 → 打开对应会话。
+
+在线检查：
+
+```bash
+curl -s http://127.0.0.1:3080/omniagent/api/board | head -c 200
+```
+
+返回 200 且有 JSON，说明 Host 行在跑；返回 404 说明该 Web 实例没加载 Host 行（插件页里看 `omniagent-board` 状态，必要时重启原 Web 进程）。

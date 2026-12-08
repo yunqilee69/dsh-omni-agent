@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "OmniAgent feature board",
+    "description": "Runs a multi-agent feature flow: the lead specifies tickets, developer and reviewer agents work in separate worktrees, rejections wake the original developer, a human queue parks only the ticket that needs a decision, and merging produces the branch head for a merge request.",
+    "detail": "docs/DETAIL.md"
+  }
+}

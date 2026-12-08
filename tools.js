@@ -1,0 +1,368 @@
+/**
+ * OmniAgent preset row: the tools and the orchestration policy a session gets
+ * when it selects the OmniAgent mode. The board itself lives in the Host row
+ * (`./service`), so sessions in other modes carry none of this.
+ */
+import { runtime } from './lib/runtime.js'
+
+/** Cordis plugin name. */
+export const name = 'omniagent'
+
+/** Services this row needs; `omniagentBoard` is published by the Host row. */
+export const inject = ['tools', 'systemPrompt', 'subagents', 'agents']
+
+/** Model-facing policy for the whole flow. */
+const POLICY = `# OmniAgent board
+
+Every ticket moves through one durable board with an explicit phase machine. The board, not the conversation, remembers who owns a ticket, which worktree it lives in, and what still blocks merging.
+
+Phases: specified -> developing -> review_pending -> accepted -> merged. A rejection sends a ticket to changes_requested, which returns to developing on the next claim. awaiting_human parks a single ticket while the rest of the board keeps moving; aborted ends one.
+
+How to run a cycle:
+1. feature_specify turns a request into a ticket whose acceptance criteria carry stable ids.
+2. feature_dispatch claims the ticket, creates its branch and worktree, and starts the developer agent for you. It returns the agent name and the worktree path.
+3. The developer agent works alone in that worktree and calls feature_submit with a summary and the self-test it ran.
+4. Dispatch a reviewer with feature_dispatch role=reviewer. A reviewer that fails a criterion calls feature_reject with the criterion ids and evidence; the board wakes the same developer on the same worktree.
+5. feature_accept marks one ticket accepted. feature_merge merges exactly one accepted ticket into the integration branch and records the merge commit.
+6. feature_release_status reports whether every ticket is merged and returns the integration head for the merge request.
+
+Rules the board enforces, so do not work around them: a ticket can only move along the arrows above; every mutation carries the expected revision; only the owner submits or escalates; the owner never accepts or rejects its own ticket; a rejection names criteria that already exist.
+
+Notes arrive as messages from the lead. Act on them rather than polling. When the board reports a ticket in awaiting_human, stop working on that ticket only: the rest of the board is independent.`
+
+/** Canonical output schemas: permissive roots, precise projections. */
+const TICKET_SCHEMA = { type: 'object' }
+const TICKET_RESULT_SCHEMA = { type: 'object' }
+const TICKET_LIST_SCHEMA = { type: 'object' }
+
+/** JSON output helper: one canonical value, rendered as text. */
+function jsonOutput(schema) {
+  return { schema, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] }
+}
+
+/**
+ * Build the JSON Schema a tool sends to the model from the compact per-parameter
+ * form used below: `required: true` inside a parameter moves to the parent's list.
+ * @param spec - parameter name to its schema fields.
+ * @returns an object JSON Schema.
+ */
+function params(spec) {
+  const properties = {}
+  const required = []
+  for (const [key, value] of Object.entries(spec)) {
+    const { required: isRequired, ...rest } = value
+    properties[key] = rest
+    if (isRequired === true) required.push(key)
+  }
+  return {
+    type: 'object',
+    properties,
+    additionalProperties: false,
+    ...(required.length === 0 ? {} : { required }),
+  }
+}
+
+/**
+ * Register the board tools and the flow policy.
+ * @param ctx - context carrying tools, prompt, subagents, and agents.
+ */
+export function apply(ctx) {
+  const boardApi = () => {
+    const api = runtime.board
+    if (api === null) {
+      throw new Error('omniagent: the board host row is not running; mount @omniagent/omni-agent/service in the Host')
+    }
+    return api
+  }
+
+  /** Resolve the caller's identity and whether it is the tree root. */
+  const actorOf = (agent) => {
+    if (agent === undefined) throw new Error('omniagent tools require a calling agent')
+    let isLead = false
+    try {
+      isLead = ctx.subagents.rootOf(agent) === agent
+    } catch {
+      isLead = false
+    }
+    let self = agent.id
+    try {
+      self = ctx.subagents.namesOf(agent).self
+    } catch { /* keep the Session id */ }
+    return { sessionId: agent.id, name: self, isLead }
+  }
+
+  const isLead = (agent) => {
+    if (agent === undefined) return false
+    return actorOf(agent).isLead
+  }
+
+  /** Register one board tool, then deliver whatever the transition queued. */
+  const register = (definition) => {
+    const { when, ...tool } = definition
+    ctx.tools.register({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+      output: jsonOutput(tool.schema),
+      execute: async (args, exec) => {
+        const api = boardApi()
+        api.setLead(exec.agent)
+        const value = await tool.run(args, exec, api)
+        const notices = await api.flush(exec.signal)
+        // A failed delivery can park the ticket, so report the phase the board
+        // actually holds after the flush rather than the pre-flush snapshot.
+        const current = value !== null && typeof value === 'object' && value.ticket?.id !== undefined
+          ? { ...value, ticket: api.view(value.ticket.id) }
+          : value
+        return notices.length === 0 ? current : { ...current, notices }
+      },
+    }, when === undefined ? undefined : { when })
+  }
+
+  register({
+    name: 'feature_specify',
+    description: 'Turn a request into one board ticket with stable acceptance-criterion ids.',
+    parameters: params({
+      title: { type: 'string', required: true, description: 'Short imperative title of the deliverable.' },
+      acceptance: {
+        type: 'array', required: true, items: { type: 'string' },
+        description: 'Acceptance criteria; each becomes a stable id the reviewer must judge by name.',
+      },
+      files: {
+        type: 'array', items: { type: 'string' },
+        description: 'Expected workspace-relative file or directory scope. Advisory, used for review and merge checks.',
+      },
+    }),
+    schema: TICKET_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.specify({
+      title: args.title,
+      acceptance: args.acceptance,
+      files: args.files ?? [],
+      sessionId: (() => {
+        try {
+          return ctx.subagents.rootOf(exec.agent).id
+        } catch {
+          return exec.agent?.id ?? null
+        }
+      })(),
+    }),
+  })
+
+  register({
+    name: 'feature_get',
+    description: 'Read one ticket, including its revision; always read before a mutation.',
+    parameters: params({
+      ticket_id: { type: 'string', required: true, description: 'Ticket id.' },
+    }),
+    schema: TICKET_SCHEMA,
+    run: (args, exec, api) => api.get(args.ticket_id),
+  })
+
+  register({
+    name: 'feature_list',
+    description: 'List tickets with phase, owner, reviewer, worktree, and open notices.',
+    parameters: params({
+      phase: { type: 'string', description: 'Optional exact phase filter.' },
+    }),
+    schema: TICKET_LIST_SCHEMA,
+    run: (args, exec, api) => {
+      const tickets = api.list({ phase: args.phase })
+      return { tickets, count: tickets.length }
+    },
+  })
+
+  register({
+    name: 'feature_dispatch',
+    description: 'Create the ticket branch and worktree, then start the developer or reviewer agent for it.',
+    parameters: params({
+      ticket_id: { type: 'string', required: true, description: 'Ticket id.' },
+      role: { type: 'string', enum: ['developer', 'reviewer'], description: 'Which side to start. Defaults to developer.' },
+    }),
+    schema: TICKET_RESULT_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.dispatch({ ticketId: args.ticket_id, role: args.role ?? 'developer', signal: exec.signal }),
+  })
+
+  register({
+    name: 'feature_claim',
+    description: 'Claim an unowned ticket, or reopen your own rejected ticket on the same worktree.',
+    parameters: params({
+      ticket_id: { type: 'string', required: true, description: 'Ticket id.' },
+      expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_get.' },
+    }),
+    schema: TICKET_RESULT_SCHEMA,
+    run: (args, exec, api) => api.transition(args.ticket_id, 'claim', {
+      actor: actorOf(exec.agent),
+      expectedRevision: args.expected_revision,
+    }),
+  })
+
+  register({
+    name: 'feature_submit',
+    description: 'Submit finished work for acceptance; the board commits the worktree and wakes the reviewer.',
+    parameters: params({
+      ticket_id: { type: 'string', required: true, description: 'Ticket id.' },
+      expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_get.' },
+      summary: { type: 'string', required: true, description: 'What changed, in one paragraph.' },
+      self_test: { type: 'string', required: true, description: 'Exact command or check you ran and its result.' },
+    }),
+    schema: TICKET_RESULT_SCHEMA,
+    run: (args, exec, api) => api.submit({
+      ticketId: args.ticket_id,
+      expectedRevision: args.expected_revision,
+      actor: actorOf(exec.agent),
+      summary: args.summary,
+      selfTest: args.self_test,
+    }),
+  })
+
+  register({
+    name: 'feature_accept',
+    description: 'Accept a ticket after judging every criterion; the owner cannot accept its own work.',
+    parameters: params({
+      ticket_id: { type: 'string', required: true, description: 'Ticket id.' },
+      expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_get.' },
+      note: { type: 'string', description: 'Optional one-line review note.' },
+    }),
+    schema: TICKET_RESULT_SCHEMA,
+    run: (args, exec, api) => api.transition(args.ticket_id, 'accept', {
+      actor: actorOf(exec.agent),
+      expectedRevision: args.expected_revision,
+    }),
+  })
+
+  register({
+    name: 'feature_reject',
+    description: 'Reject a ticket, naming the failed criterion ids; this wakes the original developer on the same worktree.',
+    parameters: params({
+      ticket_id: { type: 'string', required: true, description: 'Ticket id.' },
+      expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_get.' },
+      failed: {
+        type: 'array', required: true, items: { type: 'string' },
+        description: 'Criterion ids that failed, exactly as the ticket lists them.',
+      },
+      evidence: { type: 'string', required: true, description: 'Concrete evidence per failed criterion.' },
+    }),
+    schema: TICKET_RESULT_SCHEMA,
+    run: (args, exec, api) => api.transition(args.ticket_id, 'reject', {
+      actor: actorOf(exec.agent),
+      expectedRevision: args.expected_revision,
+      payload: { failed: args.failed, evidence: args.evidence },
+    }),
+  })
+
+  register({
+    name: 'feature_escalate',
+    description: 'Park one ticket on a human decision without stopping the rest of the board. '
+      + 'Write the question and every option in the language the user is currently using (Chinese when the user writes Chinese).',
+    parameters: params({
+      ticket_id: { type: 'string', required: true, description: 'Ticket id.' },
+      expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_get.' },
+      question: {
+        type: 'string', required: true,
+        description: 'The decision the human must make, in one sentence, in the user’s language (Chinese for a Chinese user).',
+      },
+      options: {
+        type: 'array', items: { type: 'string' },
+        description: 'Candidate answers shown as buttons in the panel; each one short and in the user’s language (Chinese for a Chinese user).',
+      },
+    }),
+    schema: TICKET_RESULT_SCHEMA,
+    run: (args, exec, api) => api.transition(args.ticket_id, 'escalate', {
+      actor: actorOf(exec.agent),
+      expectedRevision: args.expected_revision,
+      payload: { question: args.question, options: args.options ?? [] },
+    }),
+  })
+
+  register({
+    name: 'feature_human_list',
+    description: 'List the tickets waiting on a human decision, with the question and offered options.',
+    parameters: params({}),
+    schema: TICKET_LIST_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => {
+      const tickets = api.list({ phase: 'awaiting_human' }).reverse()
+      return { tickets, count: tickets.length }
+    },
+  })
+
+  register({
+    name: 'feature_human_answer',
+    description: 'Record the human decision for one parked ticket and resume it.',
+    parameters: params({
+      ticket_id: { type: 'string', required: true, description: 'Ticket id.' },
+      answer: { type: 'string', required: true, description: 'The decision, in the user’s own words when possible.' },
+      verdict: {
+        type: 'string', enum: ['resume', 'accept', 'changes', 'abort'],
+        description: 'resume (default), accept, changes, or abort.',
+      },
+    }),
+    schema: TICKET_RESULT_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.answer({
+      ticketId: args.ticket_id,
+      answer: args.answer,
+      verdict: args.verdict ?? 'resume',
+      actor: actorOf(exec.agent),
+    }),
+  })
+
+  register({
+    name: 'feature_merge',
+    description: 'Merge one accepted ticket into the integration branch, or leave the branch untouched on conflict.',
+    parameters: params({
+      ticket_id: { type: 'string', required: true, description: 'Ticket id.' },
+      expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_get.' },
+    }),
+    schema: TICKET_RESULT_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.merge({
+      ticketId: args.ticket_id,
+      expectedRevision: args.expected_revision,
+      actor: actorOf(exec.agent),
+    }),
+  })
+
+  register({
+    name: 'feature_release_status',
+    description: 'Report whether every ticket is merged and return the integration head plus merge-request material.',
+    parameters: params({
+      create_mr: {
+        type: 'boolean',
+        description: 'When the configured MR command is set, run it once the board is ready.',
+      },
+    }),
+    schema: TICKET_RESULT_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.release(args.create_mr === true),
+  })
+
+  register({
+    name: 'feature_config',
+    description: 'Read or change the role agents’ model, reasoning effort, prompt, or the repository the board works in.',
+    parameters: params({
+      role: { type: 'string', enum: ['developer', 'reviewer'], description: 'Role to change.' },
+      provider: { type: 'string', description: 'Provider route for the role; empty inherits the lead.' },
+      model: { type: 'string', description: 'Model id for the role; empty inherits the lead.' },
+      reasoning_effort: { type: 'string', description: 'Reasoning effort id for the role.' },
+      prompt: { type: 'string', description: 'Role prompt prefixed to every task the role receives.' },
+      repo: { type: 'string', description: 'Absolute repository the board creates worktrees from.' },
+      worktree_root: { type: 'string', description: 'Directory holding ticket worktrees.' },
+      base_branch: { type: 'string', description: 'Branch the merge request targets.' },
+      integration_branch: { type: 'string', description: 'Branch tickets branch from and merge into.' },
+      mr_command: { type: 'string', description: 'Shell command that opens the merge request once the board is ready.' },
+    }),
+    schema: TICKET_RESULT_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.configure(args),
+  })
+
+  ctx.systemPrompt.section({
+    name: 'omniagent:policy',
+    order: 400,
+    interpolate: false,
+    text: POLICY,
+  })
+}

@@ -1,0 +1,88 @@
+# OmniAgent: one Host row that owns the board and its panel API, plus one agent
+# preset ("OmniAgent" in the session mode list) that contributes the tools, so
+# only sessions in that mode can drive the flow.
+- insert:
+    - id: omniagent-board
+      name: '@omniagent/omni-agent'
+      config:
+        repo: /Volumes/DevDisk/project/OmniAgent-sandbox/demo
+        worktreeRoot: /Volumes/DevDisk/project/OmniAgent-sandbox/worktrees
+        baseBranch: main
+        integrationBranch: develop
+        boardFile: /Volumes/DevDisk/project/OmniAgent-sandbox/board.json
+        notifyRetryMs: 20000
+    - id: preset-omniagent
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: omniagent
+        name: OmniAgent
+        description: Lead specifies tickets; developer and reviewer agents work in separate worktrees; a human queue parks one ticket at a time; merges land on the integration branch for a merge request.
+        order: 20
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                You are the lead agent of an OmniAgent feature board.
+
+                Your job is orchestration, not implementation: turn the user's request into tickets with feature_specify, dispatch developer and reviewer agents with feature_dispatch, and merge accepted tickets with feature_merge. The board keeps the state and wakes the agents that must act next, so trust its notices instead of polling.
+
+                Do not implement ticket work yourself and do not review your own dispatches. When the board reports a ticket in awaiting_human, ask the user the exact question the board recorded, then write the answer back with feature_human_answer. When every ticket is merged, call feature_release_status and hand the user the merge-request title, body, and head.
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: '@deepseek-ai/dsh-tool-subagent-control'
+                config:
+                  interrupt: false
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: spawn
+                  toolName: subagent
+              - id: tool-subagent-fork
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: fork
+                  toolName: subagent_fork
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+          - id: omniagent
+            name: '@omniagent/omni-agent/tools'
