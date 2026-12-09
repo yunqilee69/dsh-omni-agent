@@ -32,6 +32,10 @@ function makeRepo() {
 const LEAD = { id: 's-lead', name: 'lead', root: true }
 const DEV = { id: 's-dev', name: 'lead/dev' }
 
+function mockSession(id, preset = 'omniagent') {
+  return { id, header: { agentPreset: preset }, ownEvents: () => [] }
+}
+
 /** A context stub that records tool registrations, deliveries, and the panel route. */
 function fakeCtx(options = {}) {
   const tools = new Map()
@@ -39,11 +43,14 @@ function fakeCtx(options = {}) {
   const routes = []
   const disposers = []
   const spawned = []
+  const eventHandlers = new Map()
+  const leads = new Map([[LEAD.id, LEAD]])
+  const sessions = new Map([[LEAD.id, mockSession(LEAD.id)]])
   const ctx = {
     tools: { register: (definition) => { tools.set(definition.name, definition); return () => {} } },
     systemPrompt: { section: () => () => {} },
     subagents: {
-      rootOf: (agent) => (agent?.root === true ? agent : LEAD),
+      rootOf: (agent) => agent?.root === true ? agent : LEAD,
       namesOf: (agent) => ({ self: agent.name ?? agent.id }),
       startActivation: async (spec) => {
         spawned.push(spec)
@@ -59,7 +66,22 @@ function fakeCtx(options = {}) {
         return 'm-1'
       },
     },
-    agents: { get: options.agents ?? (() => undefined) },
+    agents: {
+      get: options.agents ?? ((id) => leads.get(id)),
+    },
+    agentPresets: {
+      presetForSession: (session) => session.header?.agentPreset ?? null,
+    },
+    sessions: {
+      get: (id) => sessions.get(id),
+      list: () => [...sessions.values()],
+    },
+    on: (event, callback) => {
+      const callbacks = eventHandlers.get(event) ?? []
+      callbacks.push(callback)
+      eventHandlers.set(event, callbacks)
+      return () => {}
+    },
     webServer: { register: (route) => { routes.push(route); return () => {} } },
     // Cordis defers a plugin's callback until the named services exist.
     inject: (names, callback) => {
@@ -69,7 +91,24 @@ function fakeCtx(options = {}) {
     effect: (callback) => { disposers.push(callback()) },
   }
   const call = (name, args, agent) => tools.get(name).execute(args, { agent, signal: new AbortController().signal })
-  return { ctx, tools, deliveries, routes, spawned, call, dispose: () => disposers.forEach((fn) => fn()) }
+  return {
+    ctx, tools, deliveries, routes, spawned, call,
+    addSession(id, preset) {
+      const session = mockSession(id, preset)
+      const agent = { id, name: id, root: true }
+      sessions.set(id, session)
+      leads.set(id, agent)
+      this.emit('session/created', session)
+      return agent
+    },
+    selectPreset(id, preset) {
+      const session = sessions.get(id)
+      session.header.agentPreset = preset
+      this.emit('agent-preset/selected', id, preset)
+    },
+    emit: (event, ...args) => { for (const callback of eventHandlers.get(event) ?? []) callback(...args) },
+    dispose: () => disposers.forEach((fn) => fn()),
+  }
 }
 
 test('submit wakes the bound reviewer and reject wakes the owner', async () => {
@@ -137,7 +176,7 @@ test('an undeliverable notice parks only that ticket', async () => {
   }
 })
 
-test('role configuration reaches the spawned agent', async () => {
+test('role configuration updates only the selected session template for future sessions', async () => {
   const { root, repo } = makeRepo()
   const harness = fakeCtx()
   applyBoard(harness.ctx, {
@@ -157,13 +196,20 @@ test('role configuration reaches the spawned agent', async () => {
       reasoning_effort: 'high',
       prompt: 'Custom developer persona.',
     }, LEAD)
-    const dispatched = await harness.call('feature_dispatch', { ticket_id: ticket.id, role: 'developer' }, LEAD)
-    assert.equal(dispatched.ticket.phase, 'developing')
+    const original = await harness.call('feature_dispatch', { ticket_id: ticket.id, role: 'developer' }, LEAD)
+    assert.equal(original.ticket.phase, 'developing')
     assert.equal(harness.spawned.length, 1)
-    assert.deepEqual(harness.spawned[0].agentOptions, {
+    assert.equal(harness.spawned[0].agentOptions, undefined, 'the already pinned ticket uses its captured default role')
+    assert.doesNotMatch(harness.spawned[0].prompt[0].text, /Custom developer persona\./)
+
+    const lead2 = harness.addSession('s-lead-2')
+    const future = await harness.call('feature_specify', { title: 'Future CSV', acceptance: ['exports'] }, lead2)
+    const updated = await harness.call('feature_dispatch', { ticket_id: future.id, role: 'developer' }, lead2)
+    assert.equal(updated.ticket.phase, 'developing')
+    assert.deepEqual(harness.spawned[1].agentOptions, {
       provider: 'omnigate', model: 'deepseek-v4.1-flash', reasoningEffort: 'high',
     })
-    assert.match(harness.spawned[0].prompt[0].text, /Custom developer persona\./)
+    assert.match(harness.spawned[1].prompt[0].text, /Custom developer persona\./)
   } finally {
     harness.dispose()
   }
@@ -282,7 +328,7 @@ test('a saved reviewer incident with a lead binding can dispatch an independent 
 test('the panel API scopes tickets to one session and lists every board', async () => {
   const { root, repo } = makeRepo()
   const harness = fakeCtx()
-  const secondLead = { id: 's-lead-2', name: 'lead-2', root: true }
+  const secondLead = harness.addSession('s-lead-2')
   applyBoard(harness.ctx, {
     repo,
     baseBranch: 'main',

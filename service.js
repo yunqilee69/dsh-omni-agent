@@ -4,6 +4,7 @@
  * board and its panel stay available whether or not a session is in OmniAgent
  * mode; the mode itself only contributes tools through `index.js`.
  */
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
@@ -16,13 +17,29 @@ import { runtime } from './lib/runtime.js'
 export const name = 'omniagent-board'
 
 /** Host services the board needs. The web server is awaited separately. */
-export const inject = ['subagents', 'agents']
+export const inject = ['subagents', 'agents', 'sessions', 'agentPresets']
 
 /** JSON body read from one panel request. */
 async function readJson(request) {
   const chunks = []
   for await (const chunk of request) chunks.push(chunk)
   return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+}
+
+// JSON-only writes require a same-origin browser request. Cross-origin JSON
+// requests preflight, and the Origin check also covers proxied requests.
+async function readProjectJson(request) {
+  const origin = request.headers?.origin
+  const host = request.headers?.host
+  if ((origin !== undefined && origin !== `http://${host}` && origin !== `https://${host}`)
+    || request.headers?.['content-type']?.split(';')[0]?.trim() !== 'application/json') {
+    throw new board.BoardError('invalid-project-request', 'expected a same-origin JSON request')
+  }
+  const value = await readJson(request)
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new board.BoardError('invalid-project-request', 'expected a JSON object')
+  }
+  return value
 }
 
 /** Loopback-only gate: the panel is a local page, so nothing else may drive the board. */
@@ -53,16 +70,82 @@ export function apply(ctx, config = {}) {
   /** The live lead agent, learned from tool calls; notices need a sender in the tree. */
   let leadAgent
 
-  const repo = () => {
-    const value = data.settings.repo
-    if (!value) throw new Error('omniagent: no repository configured. Set `repo` on the omniagent-board row or with feature_config.')
+  const defaultProject = () => data.projects[data.defaultProjectId] ?? data.projects[Object.keys(data.projects)[0]]
+  const legacyProject = { ...data.projects.default, ...data.settings, version: 1 }
+  const projectFor = (sessionId) => data.sessionProjects[sessionId]?.project ?? defaultProject()
+  const ticketProject = (ticket) => ticket.project ?? legacyProject
+  const ticketLead = (ticket) => ticket.sessionId
+    ? ctx.agents.get(ticket.sessionId)
+    : leadAgent
+  const repo = (project = defaultProject()) => {
+    const value = project?.repo
+    if (!value) throw new Error('omniagent: no repository configured. Choose a project in the Subagents panel.')
     return isAbsolute(value) ? value : resolve(value)
   }
-  const worktreeRoot = () => {
-    const value = data.settings.worktreeRoot
-    return value && value !== '' ? (isAbsolute(value) ? value : resolve(value)) : join(repo(), '..', '.omniagent-worktrees')
+  const worktreeRoot = (project = defaultProject()) => {
+    const value = project?.worktreeRoot
+    if (value) return resolve(value)
+    const repository = repo(project)
+    const key = createHash('sha256').update(repository).digest('hex').slice(0, 12)
+    return join(repository, '..', '.omniagent-worktrees', key)
   }
-  const integrationPath = () => join(worktreeRoot(), '_integration')
+  const integrationWorktree = (project) => {
+    const repository = repo(project)
+    const branch = project.integrationBranch
+    const root = worktreeRoot(project)
+    const key = createHash('sha256').update(`${repository}\0${branch}`).digest('hex').slice(0, 12)
+    const directory = `_integration-${key}`
+    const records = git.git(repository, ['worktree', 'list', '--porcelain', '-z']).split('\0\0')
+    for (const record of records.slice(1)) {
+      const [worktree, ...fields] = record.split('\0')
+      if (!fields.includes(`branch refs/heads/${branch}`) || fields.some((field) => field.startsWith('prunable'))) continue
+      const path = worktree.slice('worktree '.length)
+      if (path.endsWith(`/${directory}`) || path === join(root, '_integration')) return path
+    }
+    return git.ensureIntegrationWorktree({ repo: repository, worktreeRoot: root, branch, path: join(root, directory) })
+  }
+
+  const isOmniAgentSession = (session) => session !== undefined && ctx.agentPresets.presetForSession(session) === 'omniagent'
+  const admitsMessage = (event) => event.type === 'user/message'
+    || (event.type === 'agent/inbox/spliced' && event.data.inserted.length > 0)
+  const ensureSessionProject = (sessionId, { locked = false } = {}) => {
+    const session = ctx.sessions.get(sessionId)
+    if (!isOmniAgentSession(session)) {
+      throw new board.BoardError('session-not-omniagent', 'project settings are only available in OmniAgent sessions')
+    }
+    locked ||= session.ownEvents().some(admitsMessage)
+    let binding = data.sessionProjects[sessionId]
+    if (binding === undefined) {
+      const parentId = session?.header?.parentSession
+      const parent = parentId ? data.sessionProjects[parentId] : undefined
+      locked ||= parent !== undefined
+      const project = parent?.project ?? (locked ? legacyProject : defaultProject())
+      binding = { projectId: project.id, project: board.projectSnapshot(project), locked: false }
+      data.sessionProjects[sessionId] = binding
+    }
+    if (locked) board.lockSessionProject(data, sessionId)
+    return binding
+  }
+  const initializeSession = (session) => {
+    if (!isOmniAgentSession(session)) return
+    const previous = data.sessionProjects[session.id]
+    const wasLocked = previous?.locked === true
+    const binding = ensureSessionProject(session.id)
+    if (previous === undefined || wasLocked !== (binding.locked === true)) save()
+  }
+  ctx.on('session/created', initializeSession)
+  ctx.on('agent-preset/selected', (sessionId, preset) => {
+    const session = ctx.sessions.get(sessionId)
+    if (preset === 'omniagent') initializeSession(session)
+  })
+  ctx.on('session/event', (session, event) => {
+    if (!isOmniAgentSession(session) || data.sessionProjects[session.id]?.locked) return
+    if (admitsMessage(event)) {
+      ensureSessionProject(session.id, { locked: true })
+      save()
+    }
+  })
+  for (const session of ctx.sessions.list()) initializeSession(session)
 
   /** Deliver every queued notice; a notice nobody can receive parks its ticket. */
   const flush = async (signal) => {
@@ -81,8 +164,13 @@ export function apply(ctx, config = {}) {
         continue
       }
       try {
-        if (leadAgent === undefined) throw new Error('no live lead agent to send from')
-        await ctx.subagents.sendMessage(leadAgent, target, [{ type: 'text', text: notice.text }], { signal })
+        const ticket = board.getTicket(data, ticketId)
+        const sender = ticketLead(ticket)
+        if (sender === undefined) {
+          outcomes.push({ ticketId, noticeId: notice.id, delivered: false, reason: 'no-live-parent' })
+          continue
+        }
+        await ctx.subagents.sendMessage(sender, target, [{ type: 'text', text: notice.text }], { signal })
         board.ackNotice(data, ticketId, notice.id)
         outcomes.push({ ticketId, noticeId: notice.id, delivered: true })
       } catch (error) {
@@ -109,7 +197,8 @@ export function apply(ctx, config = {}) {
 
   /** Start one role agent on one ticket, honouring the configured model. */
   const spawn = async (role, ticket, promptText) => {
-    const roleConfig = data.settings.roles[role] ?? {}
+    const project = ticketProject(ticket)
+    const roleConfig = project.roles[role] ?? {}
     const agentOptions = {}
     if (roleConfig.provider) agentOptions.provider = roleConfig.provider
     if (roleConfig.model) agentOptions.model = roleConfig.model
@@ -122,8 +211,8 @@ export function apply(ctx, config = {}) {
       label: `${role} ${ticket.id}`,
       name: requested,
       prompt: [{ type: 'text', text: promptText }],
-      parent: leadAgent,
-      cwd: ticket.worktree ?? repo(),
+      parent: ticketLead(ticket),
+      cwd: ticket.worktree ?? repo(project),
       signal: lifetime.signal,
       delivery: 'caller',
       ...(Object.keys(agentOptions).length === 0 ? {} : { agentOptions }),
@@ -133,12 +222,10 @@ export function apply(ctx, config = {}) {
   }
 
   /** Ask a still-live child to continue; false when it cannot be reached. */
-  const wake = async (targetSessionId, text, signal) => {
+  const wake = async (parent, targetSessionId, text, signal) => {
     try {
-      if (leadAgent === undefined) return false
-      // A notice addressed to the lead itself is a rebound binding, not a wake.
-      if (targetSessionId === leadAgent.id) return false
-      await ctx.subagents.sendMessage(leadAgent, targetSessionId, [{ type: 'text', text }], { signal })
+      if (parent === undefined || targetSessionId === parent.id) return false
+      await ctx.subagents.sendMessage(parent, targetSessionId, [{ type: 'text', text }], { signal })
       return true
     } catch {
       return false
@@ -146,7 +233,7 @@ export function apply(ctx, config = {}) {
   }
 
   const developerPrompt = (ticket) => {
-    const role = data.settings.roles.developer ?? {}
+    const role = ticketProject(ticket).roles.developer ?? {}
     const criteria = ticket.acceptance.map((criterion) => `- ${criterion.id}: ${criterion.text}`).join('\n')
     return [
       role.prompt ?? '',
@@ -168,7 +255,7 @@ export function apply(ctx, config = {}) {
   }
 
   const reviewerPrompt = (ticket) => {
-    const role = data.settings.roles.reviewer ?? {}
+    const role = ticketProject(ticket).roles.reviewer ?? {}
     const criteria = ticket.acceptance.map((criterion) => `- ${criterion.id}: ${criterion.text}`).join('\n')
     return [
       role.prompt ?? '',
@@ -195,48 +282,65 @@ export function apply(ctx, config = {}) {
     return next
   }
 
-  const panelPayload = (sessionId) => ({
-    settings: {
-      repo: data.settings.repo,
-      baseBranch: data.settings.baseBranch,
-      integrationBranch: data.settings.integrationBranch,
-      worktreeRoot: data.settings.worktreeRoot,
-      mrCommand: data.settings.mrCommand,
-      boardFile: file,
-    },
-    roles: data.settings.roles,
-    sessionId: sessionId ?? null,
-    auxiliary: board.listAux(data, sessionId),
-    release: board.releaseStatus(data, sessionId),
-    human: board.humanQueue(data, sessionId).map((ticket) => ({
-      id: ticket.id,
-      title: ticket.title,
-      question: ticket.human?.question ?? '',
-      options: ticket.human?.options ?? [],
-      kind: ticket.human?.kind ?? 'decision',
-      owner: ticket.owner?.name ?? null,
-      resumeTo: ticket.human?.resumeTo ?? null,
-      revision: ticket.revision,
-    })),
-    tickets: board.listTickets(data, { sessionId }).map((ticket) => ({
-      id: ticket.id,
-      title: ticket.title,
-      phase: ticket.phase,
-      revision: ticket.revision,
-      owner: ticket.owner?.name ?? null,
-      ownerSessionId: ticket.owner?.sessionId ?? null,
-      reviewer: ticket.reviewer?.name ?? null,
-      reviewerSessionId: ticket.reviewer?.sessionId ?? null,
-      branch: ticket.branch,
-      worktree: ticket.worktree,
-      acceptance: ticket.acceptance,
-      pendingNotices: ticket.outbox.length,
-      mergeCommit: ticket.mergeCommit,
-      lastSubmission: ticket.submissions.at(-1) ?? null,
-      lastRejection: ticket.rejections.at(-1) ?? null,
-      history: ticket.history.slice(-6),
-    })),
-  })
+  const projectPayload = (sessionId) => {
+    const binding = data.sessionProjects[sessionId]
+    if (binding === undefined) return null
+    const { mrCommand, ...project } = board.projectSnapshot(binding.project)
+    return {
+      sessionId,
+      locked: binding.locked,
+      projectId: binding.projectId,
+      project,
+      templateVersion: data.projects[binding.projectId]?.version ?? null,
+      templateUpdated: (data.projects[binding.projectId]?.version ?? 0) > (binding.project?.version ?? 0),
+      defaultProjectId: data.defaultProjectId,
+    }
+  }
+  const panelPayload = (sessionId) => {
+    const activeProject = projectFor(sessionId)
+    return {
+      settings: {
+        repo: activeProject.repo,
+        baseBranch: activeProject.baseBranch,
+        integrationBranch: activeProject.integrationBranch,
+        worktreeRoot: activeProject.worktreeRoot,
+        mrCommand: activeProject.mrCommand,
+        boardFile: file,
+      },
+      roles: activeProject.roles,
+      sessionId: sessionId ?? null,
+      auxiliary: board.listAux(data, sessionId),
+      release: board.releaseStatus(data, sessionId),
+      human: board.humanQueue(data, sessionId).map((ticket) => ({
+        id: ticket.id,
+        title: ticket.title,
+        question: ticket.human?.question ?? '',
+        options: ticket.human?.options ?? [],
+        kind: ticket.human?.kind ?? 'decision',
+        owner: ticket.owner?.name ?? null,
+        resumeTo: ticket.human?.resumeTo ?? null,
+        revision: ticket.revision,
+      })),
+      tickets: board.listTickets(data, { sessionId }).map((ticket) => ({
+        id: ticket.id,
+        title: ticket.title,
+        phase: ticket.phase,
+        revision: ticket.revision,
+        owner: ticket.owner?.name ?? null,
+        ownerSessionId: ticket.owner?.sessionId ?? null,
+        reviewer: ticket.reviewer?.name ?? null,
+        reviewerSessionId: ticket.reviewer?.sessionId ?? null,
+        branch: ticket.branch,
+        worktree: ticket.worktree,
+        acceptance: ticket.acceptance,
+        pendingNotices: ticket.outbox.length,
+        mergeCommit: ticket.mergeCommit,
+        lastSubmission: ticket.submissions.at(-1) ?? null,
+        lastRejection: ticket.rejections.at(-1) ?? null,
+        history: ticket.history.slice(-6),
+      })),
+    }
+  }
 
   /** One row per conversation that owns at least one ticket. */
   const boardSummaries = () => {
@@ -295,9 +399,9 @@ export function apply(ctx, config = {}) {
       } catch { /* a child without a live root leaves the recorded lead in place */ }
       return leadAgent
     },
-    settings: () => data.settings,
     specify(input) {
-      const ticket = board.specify(data, input)
+      const project = input.sessionId ? ensureSessionProject(input.sessionId, { locked: true }).project : defaultProject()
+      const ticket = board.specify(data, { ...input, project })
       save()
       return board.view(ticket)
     },
@@ -351,11 +455,14 @@ export function apply(ctx, config = {}) {
     flush,
     async dispatch({ ticketId, role, signal }) {
       const ticket = board.getTicket(data, ticketId)
+      const project = ticketProject(ticket)
+      const parent = ticketLead(ticket)
+      if (parent === undefined) throw new Error('no live parent agent for this ticket')
       if (role === 'reviewer') {
         const bound = ticket.reviewer
         // sendMessage can also restore a continuable child that is not resident.
-        if (bound !== null && bound.name !== 'lead' && bound.sessionId !== leadAgent?.id) {
-          const woke = await wake(bound.sessionId, `[omniagent] ticket ${ticket.id} needs your review again.`, signal)
+        if (bound !== null && bound.name !== 'lead' && bound.sessionId !== parent.id) {
+          const woke = await wake(parent, bound.sessionId, `[omniagent] ticket ${ticket.id} needs your review again.`, signal)
           if (woke) {
             return {
               ticket: board.view(ticket),
@@ -380,6 +487,7 @@ export function apply(ctx, config = {}) {
       }
       if (ticket.owner !== null) {
         const woke = await wake(
+          parent,
           ticket.owner.sessionId,
           `[omniagent] ticket ${ticket.id} is yours again (phase ${ticket.phase}). `
             + `Call feature_get, then feature_claim with the current revision to reopen ${ticket.worktree}, `
@@ -397,10 +505,11 @@ export function apply(ctx, config = {}) {
 
       if (ticket.branch === null) {
         const branch = `feat-${ticket.id}`
-        const base = data.settings.integrationBranch
-        const worktree = join(worktreeRoot(), branch)
-        git.createWorktree({ repo: repo(), worktreeRoot: worktreeRoot(), branch, path: worktree, base })
-        board.bindWorktree(data, ticket.id, { branch, worktree, baseCommit: git.revParse(repo(), base) })
+        const base = project.integrationBranch
+        const root = worktreeRoot(project)
+        const worktree = join(root, branch)
+        git.createWorktree({ repo: repo(project), worktreeRoot: root, branch, path: worktree, base })
+        board.bindWorktree(data, ticket.id, { branch, worktree, baseCommit: git.revParse(repo(project), base) })
         save()
       }
       const refreshed = board.getTicket(data, ticket.id)
@@ -418,7 +527,8 @@ export function apply(ctx, config = {}) {
         save()
         const ticket = started.ticket
         if (ticket.branch === null) throw new Error(`ticket ${ticket.id} has no branch to merge`)
-        const ahead = git.commitsAhead(repo(), ticket.baseCommit, ticket.branch)
+        const project = ticketProject(ticket)
+        const ahead = git.commitsAhead(repo(project), ticket.baseCommit, ticket.branch)
         const current = () => board.getTicket(data, ticket.id).revision
         if (ahead.length === 0) {
           board.transition(data, ticket.id, 'merge_fail', { actor, expectedRevision: current() })
@@ -428,12 +538,7 @@ export function apply(ctx, config = {}) {
             + 'the work was never committed, so there is nothing to merge',
           )
         }
-        const integration = git.ensureIntegrationWorktree({
-          repo: repo(),
-          worktreeRoot: worktreeRoot(),
-          branch: data.settings.integrationBranch,
-          path: integrationPath(),
-        })
+        const integration = integrationWorktree(project)
         const result = git.mergeBranch({
           worktree: integration,
           branch: ticket.branch,
@@ -470,21 +575,17 @@ export function apply(ctx, config = {}) {
         }
       })
     },
-    release(createMr = false) {
-      const status = board.releaseStatus(data)
+    release(createMr = false, sessionId) {
+      const project = projectFor(sessionId)
+      const status = board.releaseStatus(data, sessionId)
       let head = null
       let log = []
       try {
-        const integration = git.ensureIntegrationWorktree({
-          repo: repo(),
-          worktreeRoot: worktreeRoot(),
-          branch: data.settings.integrationBranch,
-          path: integrationPath(),
-        })
+        const integration = integrationWorktree(project)
         head = git.headOf(integration)
-        log = git.log(integration, `${data.settings.baseBranch}..HEAD`)
+        log = git.log(integration, `${project.baseBranch}..HEAD`)
       } catch { /* nothing merged yet, or no repository configured */ }
-      const title = `Merge ${data.settings.integrationBranch} into ${data.settings.baseBranch}: ${status.merged} merged ticket(s)`
+      const title = `Merge ${project.integrationBranch} into ${project.baseBranch}: ${status.merged} merged ticket(s)`
       const body = [
         '## Tickets',
         ...status.tickets.map((ticket) => `- **${ticket.id}** — ${ticket.phase}${ticket.mergeCommit ? ` (${ticket.mergeCommit.slice(0, 12)})` : ''}\n  - self-test: ${ticket.selfTest || '—'}\n  - ${ticket.summary || '—'}`),
@@ -493,17 +594,22 @@ export function apply(ctx, config = {}) {
         ...log.map((line) => `- ${line}`),
       ].join('\n')
       let output = null
-      if (createMr === true && status.ready && data.settings.mrCommand) {
+      if (createMr === true && status.ready && project.mrCommand) {
         try {
-          output = execFileSync('bash', ['-lc', data.settings.mrCommand], { cwd: repo(), encoding: 'utf8' }).trim()
+          output = execFileSync('bash', ['-lc', project.mrCommand], { cwd: repo(project), encoding: 'utf8' }).trim()
         } catch (error) {
           output = `failed: ${String(error.stderr ?? error.message).trim()}`
         }
       }
-      return { ...status, head, title, body, command: data.settings.mrCommand || null, output }
+      return { ...status, head, title, body, command: project.mrCommand || null, output }
     },
-    configure(args) {
-      const settings = data.settings
+    configure(args, sessionId) {
+      const binding = ensureSessionProject(sessionId)
+      const template = data.projects[binding.projectId]
+      if (Object.keys(args).length === 0) {
+        return { settings: { ...binding.project, boardFile: file }, locked: binding.locked }
+      }
+      const settings = board.projectSnapshot(template)
       if (args.repo !== undefined) settings.repo = args.repo
       if (args.worktree_root !== undefined) settings.worktreeRoot = args.worktree_root
       if (args.base_branch !== undefined) settings.baseBranch = args.base_branch
@@ -517,8 +623,9 @@ export function apply(ctx, config = {}) {
         if (args.prompt !== undefined) role.prompt = args.prompt
         settings.roles[args.role] = role
       }
+      const project = board.saveProject(data, settings)
       save()
-      return { settings: { ...settings, boardFile: file } }
+      return { template: project, settings: { ...binding.project, boardFile: file }, locked: binding.locked }
     },
     panelPayload,
     boardSummaries,
@@ -582,7 +689,40 @@ export function apply(ctx, config = {}) {
           return
         }
         try {
-          if (request.method === 'GET' && url.startsWith('/omniagent/api/boards')) {
+          const { pathname, searchParams } = new URL(url, 'http://localhost')
+          if (request.method === 'GET' && pathname === '/omniagent/api/projects') {
+            const sessionId = searchParams.get('session')
+            const live = sessionId === null ? undefined : ctx.sessions.get(sessionId)
+            if (live !== undefined) initializeSession(live)
+            send(response, 200, {
+              projects: Object.values(data.projects).map(({ mrCommand, ...project }) => project),
+              defaultProjectId: data.defaultProjectId,
+              binding: sessionId === null || !isOmniAgentSession(live) ? null : projectPayload(sessionId),
+            })
+            return
+          }
+          if (request.method === 'POST' && pathname === '/omniagent/api/projects') {
+            const input = await readProjectJson(request)
+            const { mrCommand, ...fields } = input
+            if (!Number.isSafeInteger(fields.version) || fields.version < 0) {
+              throw new board.BoardError('invalid-project-version', 'include the current template version or 0 for a new template')
+            }
+            const { mrCommand: savedCommand, ...project } = board.saveProject(data, fields)
+            save()
+            send(response, 200, { project })
+            return
+          }
+          if (request.method === 'POST' && pathname === '/omniagent/api/session-project') {
+            const { sessionId, projectId } = await readProjectJson(request)
+            const session = typeof sessionId === 'string' ? ctx.sessions.get(sessionId) : undefined
+            if (!isOmniAgentSession(session)) throw new board.BoardError('unknown-session', 'project selection requires a live OmniAgent session')
+            initializeSession(session)
+            board.selectSessionProject(data, sessionId, projectId)
+            save()
+            send(response, 200, { binding: projectPayload(sessionId) })
+            return
+          }
+          if (request.method === 'GET' && pathname === '/omniagent/api/boards') {
             send(response, 200, { boards: boardSummaries() })
             return
           }
@@ -618,7 +758,6 @@ export function apply(ctx, config = {}) {
 
   const retryMs = Number(config.notifyRetryMs ?? 20000)
   const timer = setInterval(() => {
-    if (leadAgent === undefined) return
     if (board.pendingNotices(data).length === 0) return
     flush(lifetime.signal).catch(() => {})
   }, Number.isFinite(retryMs) && retryMs >= 1000 ? retryMs : 20000)

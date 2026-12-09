@@ -327,7 +327,7 @@ export function apply(ctx) {
 
   register({
     name: 'feature_release_status',
-    description: 'Report whether every ticket is merged and return the integration head plus merge-request material.',
+    description: 'Report whether every ticket in this conversation is finished and return its integration head plus merge-request material.',
     parameters: params({
       create_mr: {
         type: 'boolean',
@@ -336,12 +336,12 @@ export function apply(ctx) {
     }),
     schema: TICKET_RESULT_SCHEMA,
     when: ({ agent }) => isLead(agent),
-    run: (args, exec, api) => api.release(args.create_mr === true),
+    run: (args, exec, api) => api.release(args.create_mr === true, exec.agent.id),
   })
 
   register({
     name: 'feature_config',
-    description: 'Read or change the role agents’ model, reasoning effort, prompt, or the repository the board works in.',
+    description: 'Read this conversation’s pinned project configuration. With arguments, edit its project template for future conversations only.',
     parameters: params({
       role: { type: 'string', enum: ['developer', 'reviewer'], description: 'Role to change.' },
       provider: { type: 'string', description: 'Provider route for the role; empty inherits the lead.' },
@@ -356,7 +356,7 @@ export function apply(ctx) {
     }),
     schema: TICKET_RESULT_SCHEMA,
     when: ({ agent }) => isLead(agent),
-    run: (args, exec, api) => api.configure(args),
+    run: (args, exec, api) => api.configure(args, exec.agent.id),
   })
 
   ctx.systemPrompt.section({
