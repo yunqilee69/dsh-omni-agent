@@ -9,8 +9,6 @@ window.__ModuleLoader__.load({
 
     const zh = {
       'panel.title': 'OmniAgent 看板',
-      'guide.title': '打开 OmniAgent 看板',
-      'guide.description': '查看工单、验收状态和待人工处理事项。',
       'panel.refresh': '刷新',
       'panel.loading': '正在读取看板…',
       'panel.loadError': '无法加载看板', 'panel.httpError': '看板服务返回 HTTP {status}，请检查此 DSH 实例中的 OmniAgent 插件。',
@@ -65,8 +63,8 @@ window.__ModuleLoader__.load({
       'ticket.continueHint': '让下一步该动的角色继续（活着唤醒，没了重启）',
       'panel.auxiliary': '辅助对话',
       'rail.collapse': '收起看板栏', 'rail.expand': 'OmniAgent 看板',
-      'panel.auxiliaryHint': '把当前会话的完整上下文复制一份用于问答和排查；不会自动发消息，你提问时才动。',
-      'aux.title': '辅助对话（副本）',
+      'panel.auxiliaryHint': '给当前对话 fork 一个子代理（继承完整上下文），开在右栏边上；可以边聊边问，它默认不改工单状态。',
+      'aux.title': '辅助对话（子代理）',
       'aux.open': '打开',
       'mark.title': '这个会话有看板',
       'projects.title': 'OmniAgent 子智能体',
@@ -126,8 +124,6 @@ window.__ModuleLoader__.load({
     }
     const en = {
       'panel.title': 'OmniAgent board',
-      'guide.title': 'Open OmniAgent board',
-      'guide.description': 'View tickets, reviews, and items needing human attention.',
       'panel.refresh': 'Refresh',
       'panel.loading': 'Reading the board…',
       'panel.loadError': 'Could not load the board',
@@ -180,8 +176,8 @@ window.__ModuleLoader__.load({
       'ticket.continueHint': 'Let the agent that should act next continue: wake it, or start it again',
       'panel.auxiliary': 'Auxiliary chat',
       'rail.collapse': 'Collapse the board rail', 'rail.expand': 'OmniAgent board',
-      'panel.auxiliaryHint': 'Copy this conversation’s full context for questions and investigation; nothing is sent until you write.',
-      'aux.title': 'Auxiliary copies',
+      'panel.auxiliaryHint': 'Fork a helper subagent of this conversation beside the chat; it inherits the full context and leaves the board alone.',
+      'aux.title': 'Auxiliary chats',
       'aux.open': 'Open',
       'mark.title': 'This conversation has a board',
       'projects.title': 'OmniAgent subagents',
@@ -242,7 +238,6 @@ window.__ModuleLoader__.load({
 
     /** @typedef {keyof typeof zh} BoardLocaleKey */
     const TAB_ID = '@omniagent/omni-agent/board'
-    const TAB_KIND = 'omniAgentBoard'
     const API = '/omniagent/api'
     const NS = 'omniagent.board'
 
@@ -1420,13 +1415,20 @@ window.__ModuleLoader__.load({
             }))))
     }
 
+    /**
+     * Open an auxiliary conversation: a fork child of the live conversation, so
+     * it is addressed as a subagent chat and opens beside the chat in a pane.
+     */
     const openAuxiliaryChat = async (client, childId) => {
-      // The auxiliary chat is an ordinary copied Session, not a subagent child:
-      // it owns full context, no inbox, and answers only when the user writes.
-      // Opening it as a session keeps prompts on the normal route, so it must
-      // not be dressed up in a subagent address.
-      await client.sessions.refresh()
-      client.uiWorkspace.openSession(childId)
+      let address = client.sessions.subagentAddress(childId)
+      if (address === undefined) {
+        await client.sessions.refresh()
+        address = client.sessions.subagentAddress(childId)
+      }
+      if (address === undefined) return
+      const query = new URLSearchParams({ parent: address.parentSessionId, mode: address.mode })
+      const resource = `dsh-resource://subagentchat/session/${encodeURIComponent(address.childSessionId)}?${query}`
+      client.sidebarRight.openResource(resource, { kind: 'subagentchat', preferNewPane: true })
     }
 
     const boardSessions = { at: 0, ids: new Set() }
@@ -1441,6 +1443,11 @@ window.__ModuleLoader__.load({
       return boardSessions.ids
     }
 
+    /**
+     * Sessions that own a board get a small board glyph after the row's time
+     * label, the same seat the change-request badge uses: non-interactive, so
+     * the row keeps its own click target.
+     */
     function BoardMark({ sessionId }) {
       const [hasBoard, setHasBoard] = React.useState(false)
       React.useEffect(() => {
@@ -1452,8 +1459,17 @@ window.__ModuleLoader__.load({
       return h('span', {
         'data-omniagent-mark': '',
         title: 'OmniAgent',
-        style: { display: 'inline-block', width: 6, height: 6, borderRadius: 999, background: 'var(--dsw-alias-link, #2563eb)', marginRight: 4 },
-      })
+        'aria-label': 'OmniAgent',
+        style: {
+          display: 'inline-flex', alignItems: 'center', flex: 'none',
+          color: 'inherit', opacity: 0.55,
+        },
+      }, h('svg', {
+        width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true,
+      },
+      h('rect', { x: 1.5, y: 3, width: 3.4, height: 10, rx: 1, stroke: 'currentColor', strokeWidth: 1.3 }),
+      h('rect', { x: 6.3, y: 3, width: 3.4, height: 6.4, rx: 1, stroke: 'currentColor', strokeWidth: 1.3 }),
+      h('rect', { x: 11.1, y: 3, width: 3.4, height: 8.2, rx: 1, stroke: 'currentColor', strokeWidth: 1.3 })))
     }
 
     const OverviewIcon = ({ size }) => h('svg', {
@@ -1468,7 +1484,7 @@ window.__ModuleLoader__.load({
     h('rect', { x: 16, y: 4, width: 5, height: 13, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.6 }))
 
     return {
-      inject: ['locale', 'remote', 'sessions', 'uiWorkspace', 'slots', 'sidebarRightTabs', 'sidebarRight'],
+      inject: ['locale', 'remote', 'sessions', 'uiWorkspace', 'slots', 'sidebarRight'],
       apply(ctx) {
         const openAgent = async (sessionId) => {
           let address = ctx.sessions.subagentAddress(sessionId)
@@ -1509,24 +1525,12 @@ window.__ModuleLoader__.load({
         }
         const continueTicket = (ticketId, sessionId) => ticketAction('/continue', ticketId, sessionId)
         const mergeTicket = (ticketId, sessionId) => ticketAction('/merge', ticketId, sessionId)
-        ctx.effect(() => ctx.sidebarRightTabs.register({
-          id: TAB_ID,
-          kind: TAB_KIND,
-          priority: 'extension',
-          title: () => 'OmniAgent',
-          guide: [{
-            id: 'board',
-            order: 40,
-            title: () => t('guide.title'),
-            description: () => t('guide.description'),
-          }],
-        }), 'omniagent: board tab')
         const overviewInjected = () => ({
           openSession: (sessionId) => ctx.uiWorkspace.openSession(sessionId),
           sessionTitle: (sessionId) => ctx.sessions.list.getSnapshot().byId[sessionId]?.title ?? sessionId,
         })
-        ctx.slots.inject('sidebar.session.row.leading', () => ctx.slots.register({
-          name: 'sidebar.session.row.leading',
+        ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({
+          name: 'sidebar.session.row.trailing',
           id: TAB_ID,
           order: 10,
           locale: NS,
@@ -1562,18 +1566,6 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
           name: 'conversation.session.header.actions', id: PROJECT_PANEL_ID, order: 40, locale: NS,
         }, OmniProjectBadge))
-        ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
-          name: 'sidebar.right.pane.tab',
-          key: TAB_ID,
-          locale: NS,
-          inject: (tabSessionId) => ({
-            openAgent,
-            openAuxiliary: () => copyAuxiliary(tabSessionId),
-            openAuxiliaryRow: (childId) => openAuxiliaryChat(ctx, childId),
-            continueTicket: (ticketId) => continueTicket(ticketId, tabSessionId),
-            mergeTicket: (ticketId) => mergeTicket(ticketId, tabSessionId),
-          }),
-        }, Board))
         // The rail is the everyday surface: it wraps the conversation content and
         // sits beside it inside the middle column. That layer is root-scoped and
         // receives no Session prop, so it asks the right Sidebar which Session is

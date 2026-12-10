@@ -22,12 +22,16 @@ How to run a cycle:
 1. feature_specify turns a request into a ticket whose acceptance criteria carry stable ids.
 2. feature_dispatch claims the ticket, creates its branch and worktree, and starts the developer agent for you. It returns the agent name and the worktree path.
 3. The developer agent works alone in that worktree and calls feature_submit with a summary and the self-test it ran.
-4. Dispatch a reviewer with feature_dispatch role=reviewer. A reviewer that fails a criterion calls feature_reject with the criterion ids and evidence; the board wakes the same developer on the same worktree.
+4. The reviewer starts by itself when the developer submits; you never dispatch one. A reviewer that fails a criterion calls feature_reject with the criterion ids and evidence, and the board wakes the same developer on the same worktree. The same reviewer is woken again on the next submit.
 5. feature_accept marks one ticket accepted. feature_merge merges exactly one accepted ticket into the integration branch and records the merge commit.
 6. feature_release_status reports whether every ticket is merged and returns the integration head for the merge request.
 7. feature_abort ends one ticket for good when it is superseded or must not land; feature_merge_complete finishes a merge that feature_merge could not close itself.
 
 Rules the board enforces, so do not work around them: a ticket can only move along the arrows above; every mutation carries the expected revision; only the owner submits or escalates; the owner never accepts or rejects its own ticket; a rejection names criteria that already exist.
+
+Do not poll. After you dispatch work, end your turn: the board messages you when a ticket is accepted (then merge it) or needs a human decision. Only start pay attention again when a note arrives or the user writes to you.
+
+Keep your own context small: hand reading, searching, and research to a helper with feature_delegate (role=general for the repository, role=search for the web). The helper does the reading and answers with a short report, so a long run does not fill your window.
 
 Notes arrive as messages from the lead. Act on them rather than polling. When the board reports a ticket in awaiting_human, stop working on that ticket only: the rest of the board is independent.`
 
@@ -183,6 +187,21 @@ export function apply(ctx) {
     schema: TICKET_RESULT_SCHEMA,
     when: ({ agent }) => isLead(agent),
     run: (args, exec, api) => api.dispatch({ ticketId: args.ticket_id, role: args.role ?? 'developer', signal: exec.signal }),
+  })
+
+  register({
+    name: 'feature_delegate',
+    description: 'Hand one self-contained task to a helper agent so it does not fill your context: role=general reads, '
+      + 'edits, or searches the repository; role=search researches the web. The helper works on its own and answers with '
+      + 'a short report (wait_agent when you need it now). Use it instead of reading many files yourself, and give the '
+      + 'task in full: what to find or change, and what a good answer contains.',
+    parameters: params({
+      role: { type: 'string', required: true, enum: ['general', 'search'], description: 'Which helper to start.' },
+      task: { type: 'string', required: true, description: 'The whole task, including what a good answer looks like.' },
+    }),
+    schema: { type: 'object' },
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.delegate({ role: args.role, task: args.task, signal: exec.signal }),
   })
 
   register({
@@ -394,7 +413,7 @@ export function apply(ctx) {
     name: 'feature_config',
     description: 'Read this conversation’s pinned project configuration. With arguments, edit its project template for future conversations only.',
     parameters: params({
-      role: { type: 'string', enum: ['developer', 'reviewer'], description: 'Role to change.' },
+      role: { type: 'string', enum: ['developer', 'reviewer', 'general', 'search'], description: 'Role to change: developer and reviewer run tickets, general and search are helpers you delegate to.' },
       provider: { type: 'string', description: 'Provider route for the role; empty inherits the lead.' },
       model: { type: 'string', description: 'Model id for the role; empty inherits the lead.' },
       reasoning_effort: { type: 'string', description: 'Reasoning effort id for the role.' },

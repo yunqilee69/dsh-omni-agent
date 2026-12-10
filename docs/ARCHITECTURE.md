@@ -50,7 +50,7 @@ DSH 里有两个容易和它混淆的现成能力，这里说清楚边界。
 | `ctx.sessions.refresh()` | 列表里还没有该子会话时刷新一次再解析 | `client.js` `openAgent()` |
 | `ctx.uiWorkspace.openSession(address)` | **点击开发者/验收者名字，跳到对应子智能体对话** | `client.js` `openAgent()` |
 | 客户端 locale 服务 | 面板与入口文案跟随界面语言（中/英） | `client.js` `ctx.locale.register()` |
-| 右侧栏 slot + tab 注册 | 面板作为右侧栏标签页 | `client.js` |
+| 会话视图 HOC | 看板窄栏挂在 `conversation.hero.frame` 上，和对话并排 | `client.js` |
 | bundle / agent preset 机制 | 安装、模式选择、只在该模式下暴露工具 | `cordis.patch.yml` |
 | Web 路由 | 面板数据接口 `/omniagent/api/*` | `service.js` `ctx.inject(['webServer'], …)` |
 
@@ -214,7 +214,7 @@ transition() 成功
 看板数据按**创建工单的会话**归属：
 
 - `feature_specify` 记录 `sessionId = 调用它的会话（root）`；
-- 右侧栏面板只请求自己会话的工单：`/omniagent/api/board?session=<id>`；
+- 面板只请求自己会话的工单：`/omniagent/api/board?session=<id>`（请求来自子智能体时，Host 会反查到它所属的看板）；
 - 左侧栏多一个「看板总览」入口（`main` 页 + `sidebar.panellist` 图标），列出**所有有工单的会话**及数量，点一行跳到该对话。
 
 实现上是两个 slot 注册，模式与官方 `dsh-context` 一致：
@@ -231,7 +231,7 @@ ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sid
 
 ## 9. 辅助对话与「继续」
 
-**辅助对话**（面板右上角）把当前会话**完整复制成一份普通会话**：拿到全量上下文，**不发任何消息**，用户提问之前不动。
+**辅助对话**（面板右上角）给当前会话 fork 出一个子代理（`startActivation` + `provider: 'fork'`，继承全量上下文），以「子代理对话」的资源形式开在右栏 pane 里；它带角色提示词，默认只回答问题、读代码、看工单。
 
 ```
 POST /omniagent/api/aux { sessionId }
@@ -246,13 +246,13 @@ POST /omniagent/api/aux { sessionId }
   → ctx.uiWorkspace.openSession(childId)               // 作为普通会话打开
 ```
 
-**为什么不用 `ctx.subagents.startActivation`**：DSH 的子代理 API 的 `prompt` 是必填的初始消息，`manager.startLocal` 会把它投进子会话收件箱并 `wake()`，所以每开一次辅助对话都会**自动触发一轮模型调用**。本插件只想复制上下文，故直接建会话（`seed` + `inheritedEventCount` 就是 fork 的语义：`session/end-seed` 标记继承边界，开放的尾部补 `forked` 结束事件）。
+**用 `ctx.subagents.startActivation`（fork）而不是自己造会话**：DSH 的 fork 子代理正是「继承上下文、能在旁边追问」的官方语义，子代理由运行时管理（可 `send_message` 追问、可继续/中断），面板只需把资源打开。早期版本曾直接复制会话（`seed` + `inheritedEventCount`），但那不是子代理，追问和中断都只能靠普通会话，已被替换。
 
 **为什么没有 `/compact`**：复制出来的就是完整上下文，压缩会把它削掉，与"辅助对话要有完整上下文"冲突；也因此不再需要客户端在子会话上执行命令。
 
 **为什么是普通会话而不是子代理**：客户端给会话挂上子代理地址（`SubagentAddress`）后，所有 prompt 会改走 `remote.subagents.prompt`，而复制出来的会话不在任何子代理树里，提问会失败。所以它按普通会话打开，prompt 走常规通道，只有用户真正发消息时才产生模型调用。
 
-面板里的「辅助对话（副本）」区列出开过的副本，点「打开」回到该会话。
+面板里的「辅助对话（副本）」区列出开过的 fork 子代理，点「打开」回到那份子代理对话。
 
 **继续**（工单行）：当 DSH 因为报错/中断停下、但任务没完成时，点它等于「给该动的角色发一条消息让它接着做」：
 
@@ -279,7 +279,7 @@ POST /omniagent/api/continue { ticketId, sessionId }
 
 `feature_escalate` 的工具描述要求代理用**用户当前使用的语言**写 `question` 和 `options`（中文用户写中文），由测试锁定这条契约。
 
-- 右侧栏标签页，**开始页**入口：「打开 OmniAgent 看板」（全宽视图）。
+- 看板只在**对话页内**（`conversation.hero.frame` 的 flex 分栏），右栏不再提供看板 tab；跨对话看整页用左侧面板列表的「看板总览」。
 - **对话页内常驻窄栏**（默认形态）：座位是 `conversation.hero.frame`——一个包住整个对话内容（视图区 + 输入区）的 HOC 层。它外面套一个 flex row：对话保持 `flex: 1`，看板拿一条固定 300px 的轨道，于是**中栏自己被压窄**，不是浮层、不是 `padding` 占位、也不是多出来的一层。容器宽度 < 720px 时（例如右栏里的对话标签页）这条栏自动不出现。
 - 这个 HOC 是 root scope，拿不到会话 prop，所以它向 `ctx.sidebarRight.mounted`（"当前在屏会话"）要会话 id，并订阅它的变化；空会话起始页（`hero`）与"无在屏会话"两种情况都不画这条栏。收起状态存在 `localStorage` 的 `omniagent.rail.collapsed`。
 - 3 秒轮询 `/omniagent/api/board`；决策 `POST /omniagent/api/decide`。
@@ -297,7 +297,7 @@ POST /omniagent/api/continue { ticketId, sessionId }
 
 ## 11. 会话列表标记
 
-有看板的会话在左侧会话行前有一个小圆点（`sidebar.session.row.leading`，与官方 `ui-schedule` 的任务标记同一个插槽）。判断依据是 `/omniagent/api/boards` 的快照，15 秒缓存一次，避免每个会话行各发一次请求。
+有看板的会话在左侧会话行的**时间后面**有一个小看板图标（`sidebar.session.row.trailing`，与官方变更请求徽标同一个插槽，非交互、不抢点击区）。判断依据是 `/omniagent/api/boards` 的快照，15 秒缓存一次，避免每个会话行各发一次请求。
 
 ## 12. 跳转到子智能体对话
 
@@ -398,7 +398,7 @@ feature_config role=reviewer  prompt="..."
 
 ```bash
 cd /Volumes/DevDisk/project/OmniAgent
-npm test        # 30 项
+npm test        # 51 项
 ```
 
 覆盖：状态迁移与 CAS、角色校验、打回重开、通知投递与失败降级、Git 合并与冲突回滚、**工单按会话隔离与总览接口**、**继续接口**、**辅助对话：只复制上下文、不发消息、不压缩**、**会话行标记**、时间显示、中英文案、工单行按钮 → `subagentAddress` → `openSession` 的跳转路径、以及总览行 → 打开对应会话。

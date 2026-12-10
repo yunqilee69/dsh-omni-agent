@@ -90,14 +90,14 @@ test('an illegal transition is refused', () => {
   )
 })
 
-test('submit queues exactly one reviewer notice', () => {
+test('submit pages nobody: the Host starts the reviewer itself', () => {
   const { b, id } = claimed()
   const { ticket, notices, lead } = board.transition(b, id, 'submit', {
     actor: DEV, expectedRevision: 2, payload: { summary: 'wrote it', selfTest: 'npm test' },
   })
   assert.equal(ticket.phase, 'review_pending')
-  assert.equal(notices.length, 0) // no reviewer yet, so nothing is queued for an agent
-  assert.match(lead[0], /no reviewer/)
+  assert.equal(notices.length, 0, 'no reviewer is bound yet, so no agent is woken')
+  assert.deepEqual(lead, [], 'the lead is no longer asked to spawn a reviewer')
 })
 
 test('reject needs criterion ids from the ticket and queues a notice to the owner', () => {
@@ -296,4 +296,15 @@ test('the file stamp moves when another writer saves, and adopt keeps the object
   board.adopt(live, board.loadBoard(file))
   assert.deepEqual(live.tickets, second.tickets, 'the live board now holds what the file holds')
   assert.deepEqual(Object.keys(live.tickets).length, 2)
+})
+
+test('the board ships helper roles beside developer and reviewer', () => {
+  const roles = board.defaultRoles()
+  assert.deepEqual(Object.keys(roles).sort(), ['developer', 'general', 'reviewer', 'search'])
+  assert.match(roles.general.prompt, /short result/)
+  assert.match(roles.search.prompt, /evidence/)
+  for (const role of board.HELPER_ROLES) {
+    assert.ok(roles[role], `${role} is a helper role`)
+    assert.equal(roles[role].provider, '', 'a helper inherits the lead route until configured')
+  }
 })

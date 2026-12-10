@@ -80,15 +80,27 @@ function loadClient() {
   return { mod, registrations }
 }
 
-test('the client module registers a tab type and its body', () => {
+/** Render the board body the conversation rail mounts (the tab type is gone). */
+function railBoard(slots, t, { payload, states, props = {} } = {}) {
+  const layer = slots.find((entry) => entry.registration.name === 'conversation.hero.frame')
+  assert.ok(layer, 'the rail layer registers')
+  renderedStates = []
+  const element = layer.component({ hero: false, children: null })
+  const frame = element.type(element.props)
+  const boardElement = findNode(frame, (node) => node?.type?.name === 'Board')
+  assert.ok(boardElement, 'the rail mounts the board')
+  renderedStates = states ?? (payload === undefined ? [] : [payload])
+  return boardElement.type({ ...boardElement.props, t, ...props })
+}
+
+test('the client module registers the board surfaces it draws', () => {
   const { mod } = loadClient()
-  assert.deepEqual(mod.inject, ['locale', 'remote', 'sessions', 'uiWorkspace', 'slots', 'sidebarRightTabs', 'sidebarRight'])
+  assert.deepEqual(mod.inject, ['locale', 'remote', 'sessions', 'uiWorkspace', 'slots', 'sidebarRight'])
   assert.equal(typeof mod.apply, 'function')
 })
 
 test('one conversation asks for its own board, and the overview lists every board', async () => {
   const { mod } = loadClient()
-  const tabs = []
   const slots = []
   const dictionaries = []
   const opened = []
@@ -98,8 +110,8 @@ test('one conversation asks for its own board, and the overview lists every boar
     effect: (setup) => setup(),
     sessions: {
       list: { getSnapshot: () => ({ byId: {} }) },
-      subagentAddress: (id) => (id === 'aux-child'
-        ? { parentSessionId: 'session-a', childSessionId: 'aux-child', mode: 'continuable' }
+      subagentAddress: (id) => (id === 'aux-child' || id === 'session-copy'
+        ? { parentSessionId: 'session-a', childSessionId: id, mode: 'continuable' }
         : undefined),
       refresh: async () => {},
     },
@@ -114,7 +126,7 @@ test('one conversation asks for its own board, and the overview lists every boar
         return template.replace(/\{(\w+)\}/g, (match, name) => name in values ? String(values[name]) : match)
       },
     },
-    sidebarRightTabs: { register: (definition) => { tabs.push(definition); return () => {} } },
+    sidebarRight: { mounted: { getSnapshot: () => 'session-a', subscribe: () => () => {} }, openResource: (resource, options) => resources.push([resource, options]) },
     slots: {
       inject: (name, callback) => callback(),
       register: (registration, component) => { slots.push({ registration, component }); return () => {} },
@@ -123,36 +135,41 @@ test('one conversation asks for its own board, and the overview lists every boar
   mod.apply(ctx)
   const t = ctx.locale.bind('omniagent.board')
 
-  const tab = slots.find((entry) => entry.registration.name === 'sidebar.right.pane.tab')
+  // 右栏 tab 已经不再注册：看板由中栏的窄栏和总览页两处承载
+  assert.equal(slots.filter((entry) => entry.registration.name === 'sidebar.right.pane.tab').length, 0)
   requested.length = 0
-  renderedStates = [{ tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } }]
-  tab.component({ ...tab.registration.inject(), t, sessionId: 'session-a' })
+  railBoard(slots, t, { payload: { tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } } })
   assert.ok(requested.includes('/omniagent/api/board?session=session-a'))
 
-  // 辅助对话：Host 复制上下文 → 直接打开这份副本，不自动发消息、也不压缩
-  renderedStates = [{ tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } }]
-  const auxBoard = tab.component({ ...tab.registration.inject('session-a'), t, sessionId: 'session-a' })
+  // 辅助对话：Host fork 出子代理 → 以子代理对话的形式开在右栏 pane
+  const auxBoard = railBoard(slots, t, { payload: { tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } } })
   const auxButton = findNode(auxBoard, (node) => node.type === 'button' && node.props['data-open-auxiliary'] !== undefined)
 
   assert.ok(auxButton, 'the panel offers an auxiliary conversation')
   requested.length = 0
-  opened.length = 0
+  resources.length = 0
   await auxButton.props.onClick()
-  assert.ok(requested.some((url) => url.endsWith('/omniagent/api/aux')), 'the panel asks the Host for a copy')
-  assert.deepEqual(compacted, [], 'opening a copy never compacts it, so the context stays complete')
-  assert.deepEqual(opened, ['session-copy'], 'the copy opens as its own conversation')
+  assert.ok(requested.some((url) => url.endsWith('/omniagent/api/aux')), 'the panel asks the Host for a fork child')
+  assert.deepEqual(compacted, [], 'opening an auxiliary chat never compacts the parent')
+  assert.equal(resources.length, 1, 'the fork child opens beside the chat')
+  assert.match(resources[0][0], /^dsh-resource:\/\/subagentchat\/session\/session-copy\?parent=session-a/)
+  assert.deepEqual(resources[0][1], { kind: 'subagentchat', preferNewPane: true })
 
 
   const main = slots.find((entry) => entry.registration.name === 'main')
   const icon = slots.find((entry) => entry.registration.name === 'sidebar.panellist')
-  const mark = slots.find((entry) => entry.registration.name === 'sidebar.session.row.leading')
-  assert.ok(mark, 'sessions with a board get a list marker')
-  assert.equal(mark.registration.id, tabs[0].id)
+  // 会话行标记落在行尾（时间后面），不是标题前的蓝点
+  const mark = slots.find((entry) => entry.registration.name === 'sidebar.session.row.trailing')
+  assert.ok(mark, 'sessions with a board get a row marker')
+  assert.equal(mark.registration.id, '@omniagent/omni-agent/board')
   renderedStates = []
   assert.equal(mark.component({ sessionId: 'session-a' }), null, 'a session without a cached board draws nothing')
+  renderedStates = []
+  const marked = mark.component({ sessionId: 'session-a' })
+  assert.equal(marked, null, 'the cache starts empty, so nothing draws yet')
   assert.ok(main, 'the overview page registers into the main panel')
   assert.ok(icon, 'the overview gets a sidebar panel entry')
-  assert.equal(icon.registration.id, tabs[0].id)
+  assert.equal(icon.registration.id, '@omniagent/omni-agent/board')
 
   renderedStates = [{ loading: false, boards: [
     { sessionId: 'session-a', total: 2, merged: 1, open: 1, awaitingHuman: 0 },
@@ -167,9 +184,34 @@ test('one conversation asks for its own board, and the overview lists every boar
   assert.deepEqual(opened.slice(-1), ['session-b'])
 })
 
+test('a session row with a board shows a board glyph after its time', async () => {
+  const { mod } = loadClient()
+  const slots = []
+  const dictionaries = []
+  const ctx = {
+    effect: (setup) => setup(),
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) }, subagentAddress: () => undefined, refresh: async () => {} },
+    uiWorkspace: { openSession: () => {} },
+    sidebarRight: { mounted: { getSnapshot: () => undefined, subscribe: () => () => {} }, openResource: () => {} },
+    locale: {
+      register: (namespace, values) => { dictionaries.push({ namespace, values }); return () => {} },
+      bind: (namespace) => (key) => dictionaries.find((c) => c.namespace === namespace)?.values.en[key] ?? key,
+    },
+    slots: { inject: (name, callback) => callback(), register: (registration, component) => { slots.push({ registration, component }); return () => {} } },
+  }
+  mod.apply(ctx)
+  const mark = slots.find((entry) => entry.registration.name === 'sidebar.session.row.trailing')
+  renderedStates = [true]
+  const drawn = mark.component({ sessionId: 'session-a' })
+  assert.ok(drawn, 'a cached board draws the glyph')
+  assert.equal(drawn.props['data-omniagent-mark'], '')
+  assert.equal(drawn.props.style.display, 'inline-flex', 'an inline glyph, not a leading dot')
+  assert.equal(drawn.props.style.width, undefined, 'the marker is no longer a 6px dot')
+  assert.equal(drawn.children[0].type, 'svg')
+})
+
 test('the board localizes ticket rows and opens the matching child conversation', async () => {
   const { mod } = loadClient()
-  const tabs = []
   const slots = []
   const dictionaries = []
   const activeLocale = { value: 'zh' }
@@ -193,19 +235,13 @@ test('the board localizes ticket rows and opens the matching child conversation'
         return template.replace(/\{(\w+)\}/g, (match, name) => name in values ? String(values[name]) : match)
       },
     },
-    sidebarRightTabs: { register: (definition) => { tabs.push(definition); return () => {} } },
+    sidebarRight: { mounted: { getSnapshot: () => 'session-a', subscribe: () => () => {} }, openResource: () => {} },
     slots: {
       inject: (name, callback) => callback(),
       register: (registration, component) => { slots.push({ registration, component }); return () => {} },
     },
   }
   mod.apply(ctx)
-  assert.equal(tabs.length, 1)
-  assert.equal(tabs[0].kind, 'omniAgentBoard')
-  assert.equal(tabs[0].priority, 'extension')
-  assert.equal(typeof tabs[0].title(), 'string')
-  assert.equal(tabs[0].title(), 'OmniAgent')
-  assert.equal(tabs[0].guide.length, 1)
   assert.equal(dictionaries.length, 1)
   assert.equal(dictionaries[0].namespace, 'omniagent.board')
   assert.equal(dictionaries[0].values.zh['phase.review_pending'], '待验收')
@@ -213,13 +249,6 @@ test('the board localizes ticket rows and opens the matching child conversation'
   assert.equal(dictionaries[0].values.zh['panel.refresh'], '刷新')
   assert.equal(dictionaries[0].values.zh['ticket.owner'], '开发者')
   assert.equal(dictionaries[0].values.en['panel.refresh'], 'Refresh')
-  const tabSlot = slots.find((entry) => entry.registration.name === 'sidebar.right.pane.tab')
-  assert.ok(tabSlot, 'the tab body registers')
-  assert.equal(tabSlot.registration.key, tabs[0].id, 'the body registers under the tab id')
-  assert.equal(typeof tabSlot.component, 'function')
-  assert.equal(tabSlot.registration.locale, 'omniagent.board')
-  const injected = tabSlot.registration.inject()
-  assert.equal(typeof injected.openAgent, 'function')
   assert.deepEqual(Object.keys(dictionaries[0].values.zh).sort(), Object.keys(dictionaries[0].values.en).sort())
   const zhT = ctx.locale.bind('omniagent.board')
   const enT = (...args) => {
@@ -245,11 +274,9 @@ test('the board localizes ticket rows and opens the matching child conversation'
     }],
     release: { ready: false, merged: 1, total: 2 },
   }
-  renderedStates = [sampleBoard]
-  const boardNode = tabSlot.component({ ...tabSlot.registration.inject(), t: zhT })
+  const boardNode = railBoard(slots, zhT, { payload: sampleBoard })
   const zhText = flattenText(boardNode)
-  renderedStates = [sampleBoard]
-  const enText = flattenText(tabSlot.component({ ...tabSlot.registration.inject(), t: enT }))
+  const enText = flattenText(railBoard(slots, enT, { payload: sampleBoard }))
   assert.ok(zhText.includes('OmniAgent 看板'))
   assert.ok(zhText.includes('已合并 1/2'))
   assert.ok(zhText.includes('待验收'))
@@ -289,19 +316,18 @@ test('the board localizes ticket rows and opens the matching child conversation'
   assert.ok(zhText.includes('Add CSV export'))
   assert.ok(zhText.includes('feat-csv-export'))
   renderedStates = [{ release: { ready: true, merged: 1, total: 2 } }]
-  const finishedText = flattenText(tabSlot.component({ ...tabSlot.registration.inject(), t: zhT }))
+  const finishedText = flattenText(railBoard(slots, zhT, { payload: { release: { ready: true, merged: 1, total: 2 } } }))
   assert.ok(finishedText.includes('所有工单均已处理，其中 1 张已终止。'))
   assert.ok(!finishedText.includes('所有工单都已合并'))
   renderedStates = [{ release: { ready: true, merged: 0, total: 2 } }]
-  const abortedText = flattenText(tabSlot.component({ ...tabSlot.registration.inject(), t: zhT }))
+  const abortedText = flattenText(railBoard(slots, zhT, { payload: { release: { ready: true, merged: 0, total: 2 } } }))
   assert.ok(abortedText.includes('2 张已终止'))
   assert.ok(!abortedText.includes('可准备合并请求'))
   for (const [error, expected] of [
     [{ key: 'panel.loadError' }, '无法加载看板'],
     [{ key: 'panel.httpError', params: { status: 503 } }, '看板服务返回 HTTP 503'],
   ]) {
-    renderedStates = [{ loading: false }, error]
-    const text = flattenText(tabSlot.component({ ...tabSlot.registration.inject(), t: zhT }))
+    const text = flattenText(railBoard(slots, zhT, { states: [{ loading: false }, error] }))
     assert.ok(text.includes(expected), text)
     assert.ok(!text.includes('还没有工单'))
   }
@@ -331,12 +357,7 @@ test('the board localizes ticket rows and opens the matching child conversation'
   assert.ok(details, 'the service error is kept as expandable diagnostic detail')
   assert.equal(flattenText(details.children[0]), '查看错误详情')
   assert.ok(flattenText(details).includes(diagnostic))
-  assert.ok(requested.some((url) => url === '/omniagent/api/board'), 'the loose tab falls back to the whole board')
-  assert.equal(tabs[0].guide[0].title(), '打开 OmniAgent 看板')
-  assert.equal(tabs[0].guide[0].description(), '查看工单、验收状态和待人工处理事项。')
-  activeLocale.value = 'en'
-  assert.equal(tabs[0].guide[0].title(), 'Open OmniAgent board')
-  assert.equal(tabs[0].guide[0].description(), 'View tickets, reviews, and items needing human attention.')
+  assert.ok(requested.some((url) => url === '/omniagent/api/board?session=session-a'), 'the rail asks for its own board')
 })
 
 test('the panel presents the board as cards: a meter, a phase strip and collapsible groups', () => {
@@ -347,6 +368,7 @@ test('the panel presents the board as cards: a meter, a phase strip and collapsi
     effect: (setup) => setup(),
     sessions: { subagentAddress: () => undefined, refresh: async () => {} },
     uiWorkspace: { openSession: () => {} },
+    sidebarRight: { mounted: { getSnapshot: () => 'session-a', subscribe: () => () => {} }, openResource: () => {} },
     locale: {
       register: (namespace, values) => { dictionaries.push({ namespace, values }); return () => {} },
       bind: (namespace) => (key, values = {}) => {
@@ -363,19 +385,19 @@ test('the panel presents the board as cards: a meter, a phase strip and collapsi
   }
   mod.apply(ctx)
   const t = ctx.locale.bind('omniagent.board')
-  const tab = slots.find((entry) => entry.registration.name === 'sidebar.right.pane.tab')
   const ticket = (id, phase, extra = {}) => ({
     id, title: `Ticket ${id}`, phase, revision: 1, owner: 'dev', ownerSessionId: 'child-dev',
     reviewer: 'rev', reviewerSessionId: 'child-rev', createdAt: 0, updatedAt: 0,
     branch: `feat/${id}`, worktree: `/repo/${id}`, mergeCommit: null, lastRejection: null, ...extra,
   })
 
-  renderedStates = [{
-    tickets: [ticket('live-ticket', 'developing'), ticket('done-ticket', 'merged', { mergeCommit: 'abcdef0123' })],
-    human: [],
-    release: { ready: false, merged: 1, total: 2 },
-  }]
-  const tree = tab.component({ ...tab.registration.inject(), t, sessionId: 'session-a' })
+  const tree = railBoard(slots, t, {
+    payload: {
+      tickets: [ticket('live-ticket', 'developing'), ticket('done-ticket', 'merged', { mergeCommit: 'abcdef0123' })],
+      human: [],
+      release: { ready: false, merged: 1, total: 2 },
+    },
+  })
 
   const byName = (name) => {
     const found = []
@@ -468,10 +490,10 @@ test('the board docks as a rail inside the conversation page, not only as a Side
   assert.equal(rail.props['data-omniagent-rail'], 'open')
   assert.equal(rail.props.style.width, 300, 'the rail takes a fixed track, so the column narrows')
 
-  // The same board body offers a collapse control when the rail renders it.
-  const tab = slots.find((entry) => entry.registration.name === 'sidebar.right.pane.tab')
-  renderedStates = [{ tickets: [], human: [], release: { ready: false, merged: 0, total: 2 } }]
-  const tree = tab.component({ ...tab.registration.inject(), t, sessionId: 'session-a', onCollapse: () => {} })
+  // The rail renders the same board body, plus its collapse control.
+  const tree = railBoard(slots, t, {
+    payload: { tickets: [], human: [], release: { ready: false, merged: 0, total: 2 } },
+  })
   const chip = findNode(tree, (node) => node.type === 'button' && node.props?.['data-rail-collapse'] !== undefined)
   assert.ok(chip, 'the rail can be collapsed back to a strip')
   assert.equal(chip.props['aria-label'], '收起看板栏')
@@ -525,20 +547,20 @@ test('a ticket row paints the pipeline and offers the one manual action for its 
   }
   mod.apply(ctx)
   const t = ctx.locale.bind('omniagent.board')
-  const tab = slots.find((entry) => entry.registration.name === 'sidebar.right.pane.tab')
 
   const ticket = (id, phase) => ({
     id, title: `Ticket ${id}`, phase, revision: 1, owner: 'dev', ownerSessionId: 'child-dev',
     reviewer: 'rev', reviewerSessionId: 'child-rev', createdAt: 0, updatedAt: 0,
     branch: `feat/${id}`, worktree: `/repo/${id}`, mergeCommit: null, lastRejection: null,
   })
-  renderedStates = [{
-    tickets: ['specified', 'developing', 'review_pending', 'accepted', 'merged', 'aborted', 'changes_requested']
-      .map((phase, index) => ticket(`t${index}`, phase)),
-    human: [],
-    release: { ready: false, merged: 1, total: 6 },
-  }]
-  const board = tab.component({ ...tab.registration.inject(), t, sessionId: 'session-a' })
+  const board = railBoard(slots, t, {
+    payload: {
+      tickets: ['specified', 'developing', 'review_pending', 'accepted', 'merged', 'aborted', 'changes_requested']
+        .map((phase, index) => ticket(`t${index}`, phase)),
+      human: [],
+      release: { ready: false, merged: 1, total: 6 },
+    },
+  })
   const rows = []
   findNode(board, (node) => { if (node?.type?.name === 'TicketRow') rows.push(node); return false })
 
