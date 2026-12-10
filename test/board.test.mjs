@@ -209,3 +209,91 @@ test('merge serialises, succeeds with a merge commit, and a conflict leaves the 
   assert.equal(git.headOf(integration), head)
   assert.equal(execFileSync('git', ['-C', integration, 'status', '--porcelain'], { encoding: 'utf8' }).trim(), '')
 })
+
+/** A ticket parked in `merging`, the phase an interrupted merge leaves behind. */
+function merging() {
+  const { b, id } = claimed()
+  board.transition(b, id, 'submit', { actor: DEV, expectedRevision: 2, payload: { summary: 's', selfTest: 't' } })
+  board.transition(b, id, 'accept', { actor: LEAD, expectedRevision: 3 })
+  board.transition(b, id, 'merge_start', { actor: LEAD, expectedRevision: 4 })
+  return { b, id }
+}
+
+test('abort ends a working ticket, keeps the reason, and tells the owner to stop', () => {
+  const { b, id } = claimed()
+  const { ticket, notices } = board.transition(b, id, 'abort', {
+    actor: LEAD, expectedRevision: 2, payload: { reason: 'superseded by the init ticket' },
+  })
+  assert.equal(ticket.phase, 'aborted')
+  assert.equal(ticket.abortReason, 'superseded by the init ticket')
+  assert.equal(board.getTicket(b, id).history.at(-1).note, 'superseded by the init ticket')
+  assert.equal(notices.length, 1, 'the developer still holding the worktree is told to stop')
+  assert.equal(notices[0].targetSessionId, DEV.sessionId)
+  assert.equal(notices[0].kind, 'aborted')
+  assert.match(notices[0].text, /superseded by the init ticket/)
+  assert.deepEqual(board.releaseStatus(b).open, [])
+})
+
+test('abort drops notices queued for the aborted ticket', () => {
+  const { b, id } = claimed()
+  board.transition(b, id, 'submit', { actor: DEV, expectedRevision: 2, payload: { summary: 's', selfTest: 't' } })
+  board.transition(b, id, 'reject', { actor: REV, expectedRevision: 3, payload: { failed: ['exports-file'], evidence: 'e' } })
+  assert.equal(board.getTicket(b, id).outbox.length, 1, 'the rejection notice is queued for the owner')
+  board.transition(b, id, 'abort', { actor: LEAD, expectedRevision: 4, payload: { reason: 'plan changed' } })
+  assert.equal(board.getTicket(b, id).outbox.length, 1, 'only the stop notice survives')
+  assert.equal(board.getTicket(b, id).outbox[0].kind, 'aborted')
+})
+
+test('abort closes a ticket stranded in merging, without waking anyone', () => {
+  const { b, id } = merging()
+  assert.equal(board.getTicket(b, id).phase, 'merging')
+  const { ticket, notices } = board.transition(b, id, 'abort', {
+    actor: LEAD, expectedRevision: 5, payload: { reason: 'the merge never completed and the branch is dead' },
+  })
+  assert.equal(ticket.phase, 'aborted')
+  assert.deepEqual(notices, [], 'the work was already submitted, so nobody has work to stop')
+})
+
+test('a finished ticket cannot be aborted twice', () => {
+  const { b, id } = claimed()
+  board.transition(b, id, 'submit', { actor: DEV, expectedRevision: 2, payload: { summary: 's', selfTest: 't' } })
+  board.transition(b, id, 'accept', { actor: LEAD, expectedRevision: 3 })
+  board.transition(b, id, 'merge_start', { actor: LEAD, expectedRevision: 4 })
+  board.transition(b, id, 'merge_ok', { actor: LEAD, expectedRevision: 5, payload: { commit: 'abc1234' } })
+  assert.equal(board.getTicket(b, id).mergeCommit, 'abc1234')
+  assert.throws(
+    () => board.transition(b, id, 'abort', { actor: LEAD, expectedRevision: 6, payload: { reason: 'late' } }),
+    { code: 'illegal-transition' },
+  )
+})
+
+test('merge_ok refuses an empty commit and leaves the phase alone', () => {
+  const { b, id } = merging()
+  assert.throws(
+    () => board.transition(b, id, 'merge_ok', { actor: LEAD, expectedRevision: 5, payload: {} }),
+    { code: 'commit-required' },
+  )
+  assert.equal(board.getTicket(b, id).phase, 'merging')
+})
+
+test('the file stamp moves when another writer saves, and adopt keeps the object identity', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'omnidsh-file-'))
+  const file = join(dir, 'board.json')
+  assert.equal(board.fileStamp(file), '', 'a missing file has no stamp')
+
+  const first = board.emptyBoard({})
+  board.specify(first, { title: 'Alpha', acceptance: ['a'] })
+  board.saveBoard(file, first)
+  const afterFirst = board.fileStamp(file)
+  assert.notEqual(afterFirst, '')
+
+  const second = board.loadBoard(file)
+  board.specify(second, { title: 'Beta', acceptance: ['b'] })
+  board.saveBoard(file, second)
+  assert.notEqual(board.fileStamp(file), afterFirst, 'a rewrite changes the stamp')
+
+  const live = board.emptyBoard({})
+  board.adopt(live, board.loadBoard(file))
+  assert.deepEqual(live.tickets, second.tickets, 'the live board now holds what the file holds')
+  assert.deepEqual(Object.keys(live.tickets).length, 2)
+})

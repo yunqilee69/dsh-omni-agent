@@ -16,7 +16,7 @@ const POLICY = `# OmniAgent board
 
 Every ticket moves through one durable board with an explicit phase machine. The board, not the conversation, remembers who owns a ticket, which worktree it lives in, and what still blocks merging.
 
-Phases: specified -> developing -> review_pending -> accepted -> merged. A rejection sends a ticket to changes_requested, which returns to developing on the next claim. awaiting_human parks a single ticket while the rest of the board keeps moving; aborted ends one.
+Phases: specified -> developing -> review_pending -> accepted -> merging -> merged. A rejection sends a ticket to changes_requested, which returns to developing on the next claim. awaiting_human parks a single ticket while the rest of the board keeps moving; aborted ends one. merging only lasts as long as one feature_merge call: if that call fails, the ticket is back on accepted, and a ticket left in merging by an interrupted run is closed with feature_merge_complete.
 
 How to run a cycle:
 1. feature_specify turns a request into a ticket whose acceptance criteria carry stable ids.
@@ -25,6 +25,7 @@ How to run a cycle:
 4. Dispatch a reviewer with feature_dispatch role=reviewer. A reviewer that fails a criterion calls feature_reject with the criterion ids and evidence; the board wakes the same developer on the same worktree.
 5. feature_accept marks one ticket accepted. feature_merge merges exactly one accepted ticket into the integration branch and records the merge commit.
 6. feature_release_status reports whether every ticket is merged and returns the integration head for the merge request.
+7. feature_abort ends one ticket for good when it is superseded or must not land; feature_merge_complete finishes a merge that feature_merge could not close itself.
 
 Rules the board enforces, so do not work around them: a ticket can only move along the arrows above; every mutation carries the expected revision; only the owner submits or escalates; the owner never accepts or rejects its own ticket; a rejection names criteria that already exist.
 
@@ -322,6 +323,56 @@ export function apply(ctx) {
       ticketId: args.ticket_id,
       expectedRevision: args.expected_revision,
       actor: actorOf(exec.agent),
+    }),
+  })
+
+  register({
+    name: 'feature_merge_complete',
+    description: 'Close a ticket that is still in merging because a merge was interrupted, by recording the commit '
+      + 'it landed in (outcome=merged) or putting it back to accepted (outcome=accepted). '
+      + 'Never run this on a correct merge: use feature_merge first and read the result.',
+    parameters: params({
+      ticket_id: { type: 'string', required: true, description: 'Ticket id.' },
+      expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_get.' },
+      outcome: {
+        type: 'string', required: true, enum: ['merged', 'accepted'],
+        description: 'merged records the integration commit; accepted returns the ticket so feature_merge can be retried.',
+      },
+      commit: { type: 'string', description: 'Integration commit the branch landed in; required when outcome is merged.' },
+    }),
+    schema: TICKET_RESULT_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => (args.outcome === 'merged'
+      ? api.transition(args.ticket_id, 'merge_ok', {
+        actor: actorOf(exec.agent),
+        expectedRevision: args.expected_revision,
+        payload: { commit: args.commit ?? '' },
+      })
+      : api.transition(args.ticket_id, 'merge_fail', {
+        actor: actorOf(exec.agent),
+        expectedRevision: args.expected_revision,
+      })),
+  })
+
+  register({
+    name: 'feature_abort',
+    description: 'End one ticket for good, with the reason, when it is superseded or must not land. '
+      + 'Its branch and worktree stay on disk. Write the reason in the language the user is currently using '
+      + '(Chinese when the user writes Chinese).',
+    parameters: params({
+      ticket_id: { type: 'string', required: true, description: 'Ticket id.' },
+      expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_get.' },
+      reason: {
+        type: 'string', required: true,
+        description: 'Why this ticket is abandoned; kept in the board history, in the user’s language.',
+      },
+    }),
+    schema: TICKET_RESULT_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.transition(args.ticket_id, 'abort', {
+      actor: actorOf(exec.agent),
+      expectedRevision: args.expected_revision,
+      payload: { reason: args.reason },
     }),
   })
 

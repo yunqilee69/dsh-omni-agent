@@ -145,6 +145,11 @@ awaiting_human（旁路，只冻结自己）   aborted（终态）
 - **归属**：只有 owner 能 submit / escalate；owner 不能验收自己的单；
 - **证据**：打回只能引用工单里已有的验收标准 id。
 
+两个阶段的额外规则，都是踩过坑补的：
+
+- **`merging` 只允许活在一次 `feature_merge` 调用里。** `service.js` 的 `merge()` 把 `merge_start` 之后的一切包在 try/catch 中，任何异常（尤其是建不出 `_integration` worktree）先 `merge_fail` 退回 `accepted` 再把错误抛给主代理。否则工单会停在一个没有任何工具能动的阶段。
+- **`aborted` 从任何未完成阶段都可达，包括 `merging`。** 唯一入口是 `feature_abort`（主代理，必须写理由，理由进 history 的 `note`）或面板的 abort 按钮。终止时清空该单 outbox，只保留给开发者的"停手"通知；已被取代、不该再返工的工单必须有出口。
+
 ---
 
 ## 6. 通知系统（这是核心，也是最容易被误解的部分）
@@ -183,9 +188,24 @@ transition() 成功
 | 提交 | `feature_submit` 先 `git add -A && commit`（工作区脏时），记录 commit | 不会出现"通过了但分支是空的" |
 | 合并 | 在专用 `_integration` worktree 上 `merge --no-ff` | 保留合并点 |
 | 冲突 | `merge --abort`，返回原因，工单转人工 | develop 和工作区原样不动 |
+| 集成分支被占用 | `worktree add` 失败时先 `worktree prune` 重试，仍不行就报出占用者路径与两种解法 | 错误可操作，工单退回 `accepted` 可重试 |
 | 并发 | 进程内 promise 链，一次只合一张单 | 不会交错写 git |
 
 `feature_merge` 还会检查分支相对 `baseCommit` 有没有新提交，没有就拒绝——这是对"空合并"的二次防护。
+
+`merging` 中途被打断（进程崩溃、DSH 重启）时，用 `feature_merge_complete` 收尾：`outcome=merged` 并给出落地 commit，或 `outcome=accepted` 退回重试。
+
+---
+
+## 7.5 文件是唯一真相：内存副本会自己重读
+
+看板状态**不以进程内存为准**。`service.js` 在启动时读一次 `boardFile`，但每个入口（工具调用、面板 GET/POST、通知重试定时器、辅助对话）都会先做一次廉价指纹比对（`mtime:size:ino`，`lib/board.js` 的 `fileStamp`）：
+
+- 文件变了 → 重新 `loadBoard` 并用 `adopt()` 原地替换内存内容（保持闭包持有的对象身份），所以工具和面板立刻看到外部改动；
+- 没变 → 不付出解析成本；
+- 写之前再比一次指纹，如果这中间有人写过文件，就**拒绝写入**并报错，而不是用内存里的旧状态覆盖别人的修改。
+
+这条是"手工/脚本改 board.json 会被覆盖"的直接修复：现在改文件立刻生效，且下一次写入不会把它抹掉。
 
 ---
 
@@ -211,24 +231,28 @@ ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sid
 
 ## 9. 辅助对话与「继续」
 
-**辅助对话**（面板右上角）是一个**可继续追问的 fork 子代理**，显示在右侧栏，不进左侧会话列表：
+**辅助对话**（面板右上角）把当前会话**完整复制成一份普通会话**：拿到全量上下文，**不发任何消息**，用户提问之前不动。
 
 ```
 POST /omniagent/api/aux { sessionId }
   → Host 取该会话的 live agent（ctx.agents.get）
-  → ctx.subagents.startActivation({ provider: 'fork', parent: agent, … })
+  → sessions.flush()                                  // 先把未落盘的追加写进持久层
+  → 取 snapshotEvents()，截到最后一个 turn/end         // 只复制已完成的回合
+  → ctx.agents.create({ sessionId, seed, inheritedEventCount, meta.agentPreset })
+        setup = 挂回源会话的预设与模型选择
+  → workspace.attachSession(childId)                   // 与源会话同工作区，可重新打开
   → 记录 childId，返回
 客户端：
-  → ctx.sessions.subagentAddress(childId)           // 解析父/子/mode
-  → ctx.sidebarRight.openResource('dsh-resource://subagentchat/session/…', { kind: 'subagentchat' })
-  → 在子代理会话上执行 /compact                      // 压缩的是子代理，主对话不动
+  → ctx.uiWorkspace.openSession(childId)               // 作为普通会话打开
 ```
 
-为什么用 `fork` 而不是 `spawn`：`dsh-subagent-fork-in-process` 声明 `inheritsParentContext = true`，子代理继承当前对话历史，所以能回答"刚才为什么这么改"；`spawn` 后端是空上下文。子代理默认加入父会话的预设代次，因此**看板的 `feature_*` 工具在辅助对话里同样可用**。
+**为什么不用 `ctx.subagents.startActivation`**：DSH 的子代理 API 的 `prompt` 是必填的初始消息，`manager.startLocal` 会把它投进子会话收件箱并 `wake()`，所以每开一次辅助对话都会**自动触发一轮模型调用**。本插件只想复制上下文，故直接建会话（`seed` + `inheritedEventCount` 就是 fork 的语义：`session/end-seed` 标记继承边界，开放的尾部补 `forked` 结束事件）。
 
-为什么压缩子代理而不是主对话：两者效果等价（子代理拿到的都是摘要后的上下文），但压缩子代理不会改写主对话历史。`/compact` 由客户端在子会话上执行，因为 `ctx.compaction` 服务被隔离在预设的 compaction 组里，Host 行拿不到它。
+**为什么没有 `/compact`**：复制出来的就是完整上下文，压缩会把它削掉，与"辅助对话要有完整上下文"冲突；也因此不再需要客户端在子会话上执行命令。
 
-面板里的「辅助对话」区列出开过的子代理，点「打开」直接回到右侧栏那个标签。
+**为什么是普通会话而不是子代理**：客户端给会话挂上子代理地址（`SubagentAddress`）后，所有 prompt 会改走 `remote.subagents.prompt`，而复制出来的会话不在任何子代理树里，提问会失败。所以它按普通会话打开，prompt 走常规通道，只有用户真正发消息时才产生模型调用。
+
+面板里的「辅助对话（副本）」区列出开过的副本，点「打开」回到该会话。
 
 **继续**（工单行）：当 DSH 因为报错/中断停下、但任务没完成时，点它等于「给该动的角色发一条消息让它接着做」：
 
@@ -249,18 +273,25 @@ POST /omniagent/api/continue { ticketId, sessionId }
 
 「待你处理」卡片现在会写清楚三件事，避免只剩按钮：
 
-1. **为什么需要你**——`decision`（代理要你拍板）、`review`（验收权交给你）、`incident`（通知没送达）；
-2. **点完之后发生什么**——「你的答复会回传给 <负责人>，工单回到「<阶段>」；只影响这一张单」；
-3. **选项从哪来**——「以下选项由代理提出，点选即作为你的答复」。
+1. **为什么需要你**——`decision`（代理要你拍板）、`review`（验收权交给你）、`incident`（通知没送达），直接跟在问题下面；
+2. **点完之后发生什么**——「你的答复会回传给 <负责人>，工单回到「<阶段>」；只影响这一张单」，和
+3. **选项从哪来**——「以下选项由代理提出，点选即作为你的答复」，一起收进折叠的「详情」，把决策按钮顶到最上面；不可逆的「终止工单」单独一行，用错误色下划线，不挨着「答复」。
 
 `feature_escalate` 的工具描述要求代理用**用户当前使用的语言**写 `question` 和 `options`（中文用户写中文），由测试锁定这条契约。
 
-- 右侧栏标签页，**开始页**入口：「打开 OmniAgent 看板」。
+- 右侧栏标签页，**开始页**入口：「打开 OmniAgent 看板」（全宽视图）。
+- **对话页内常驻窄栏**（默认形态）：座位是 `conversation.hero.frame`——一个包住整个对话内容（视图区 + 输入区）的 HOC 层。它外面套一个 flex row：对话保持 `flex: 1`，看板拿一条固定 300px 的轨道，于是**中栏自己被压窄**，不是浮层、不是 `padding` 占位、也不是多出来的一层。容器宽度 < 720px 时（例如右栏里的对话标签页）这条栏自动不出现。
+- 这个 HOC 是 root scope，拿不到会话 prop，所以它向 `ctx.sidebarRight.mounted`（"当前在屏会话"）要会话 id，并订阅它的变化；空会话起始页（`hero`）与"无在屏会话"两种情况都不画这条栏。收起状态存在 `localStorage` 的 `omniagent.rail.collapsed`。
 - 3 秒轮询 `/omniagent/api/board`；决策 `POST /omniagent/api/decide`。
 - 只接受 loopback 来源（`127.0.0.1` / `::1`），但不是鉴权的——本机任何进程都能调用。
 - 按阶段分组；顶部是「待你处理」区（选项按钮 + 自由输入 + 终止）。
+- 视觉是卡片式：顶部概要卡（合并进度条 + 阶段分布条 + 计数行），一张卡一个阶段，已合并/已终止默认折叠。只用主题 token（`--dsw-alias-*`，`color-mix()` 做浅底），深浅色都可读；没有引入任何 Harness 客户端包，全部内联样式。
+- **同一张工单只出现一次**：进了人工队列的工单只画成「待你处理」卡，阶段分组里不再重复一行只读行（否则会出现两张同名标题的卡，其中一张还给「继续」按钮）。
+- 进度条和阶段分布条是装饰（`aria-hidden`），阶段名与数量由各自卡片表头承担；数据未到时概要卡显示占位而不是「0/0」。
 - 文案跟随 DSH 界面语言：阶段、表头、按钮、错误、通知异常解释都有中英两份；工单标题、验收内容、证据、代理名、分支名、路径**保留原文**，避免翻译导致误认。
 - 操作失败时只显示本地化的「操作失败」，原始服务端错误放在可展开的「查看错误详情」里。
+- **子智能体视角**：`boardSessionOf()` 先用请求的 session 找自己的工单，找不到再按工单里的 `owner.sessionId` / `reviewer.sessionId` 反查它属于哪个看板，所以打开开发者或验收者的对话仍然看到同一块看板（payload 同时给 `sessionId` 与 `requestedSessionId`）。
+- **人工动作**：工单行按阶段给出唯一一个动作——`specified`→`/continue`（派发 + 起开发代理）、`developing`/`changes_requested`→`/continue`（唤醒或重启开发者）、`review_pending`→`/continue`（唤醒验收）、`accepted`→`/merge`。`/merge` 是 `POST /omniagent/api/merge`，复用 `api.merge` 的同一条串行写入链，所以人工合并与主代理合并不会交错。失败（409）会把服务端的 message 显示在工单行内。
 
 ---
 
@@ -367,10 +398,10 @@ feature_config role=reviewer  prompt="..."
 
 ```bash
 cd /Volumes/DevDisk/project/OmniAgent
-npm test        # 28 项
+npm test        # 30 项
 ```
 
-覆盖：状态迁移与 CAS、角色校验、打回重开、通知投递与失败降级、Git 合并与冲突回滚、**工单按会话隔离与总览接口**、**继续接口**、**辅助对话记录**、**会话行标记**、时间显示、中英文案、工单行按钮 → `subagentAddress` → `openSession` 的跳转路径、以及总览行 → 打开对应会话。
+覆盖：状态迁移与 CAS、角色校验、打回重开、通知投递与失败降级、Git 合并与冲突回滚、**工单按会话隔离与总览接口**、**继续接口**、**辅助对话：只复制上下文、不发消息、不压缩**、**会话行标记**、时间显示、中英文案、工单行按钮 → `subagentAddress` → `openSession` 的跳转路径、以及总览行 → 打开对应会话。
 
 在线检查：
 

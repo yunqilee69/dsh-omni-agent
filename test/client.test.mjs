@@ -15,12 +15,15 @@ globalThis.setInterval = () => 0
 globalThis.clearInterval = () => {}
 globalThis.fetch = async (url) => {
   requested.push(String(url))
+  const target = String(url)
   return {
     ok: true,
     status: 200,
-    json: async () => String(url).includes('/boards')
+    json: async () => target.includes('/boards')
       ? { boards: [{ sessionId: 'session-a', total: 2, merged: 1, open: 1, awaitingHuman: 0 }] }
-      : { tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } },
+      : target.endsWith('/omniagent/api/aux')
+        ? { ok: true, childId: 'session-copy', board: { tickets: [], human: [] } }
+        : { tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } },
   }
 }
 const source = readFileSync(join(import.meta.dirname, '..', 'client.js'), 'utf8')
@@ -126,13 +129,18 @@ test('one conversation asks for its own board, and the overview lists every boar
   tab.component({ ...tab.registration.inject(), t, sessionId: 'session-a' })
   assert.ok(requested.includes('/omniagent/api/board?session=session-a'))
 
-  // 辅助对话：Host fork 子代理 → 压缩子代理 → 在右侧栏打开官方子会话聊天
+  // 辅助对话：Host 复制上下文 → 直接打开这份副本，不自动发消息、也不压缩
   renderedStates = [{ tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } }]
   const auxBoard = tab.component({ ...tab.registration.inject('session-a'), t, sessionId: 'session-a' })
   const auxButton = findNode(auxBoard, (node) => node.type === 'button' && node.props['data-open-auxiliary'] !== undefined)
 
   assert.ok(auxButton, 'the panel offers an auxiliary conversation')
+  requested.length = 0
+  opened.length = 0
   await auxButton.props.onClick()
+  assert.ok(requested.some((url) => url.endsWith('/omniagent/api/aux')), 'the panel asks the Host for a copy')
+  assert.deepEqual(compacted, [], 'opening a copy never compacts it, so the context stays complete')
+  assert.deepEqual(opened, ['session-copy'], 'the copy opens as its own conversation')
 
 
   const main = slots.find((entry) => entry.registration.name === 'main')
@@ -154,7 +162,7 @@ test('one conversation asks for its own board, and the overview lists every boar
   const text = flattenText(overview)
   assert.ok(text.includes('Title session-a'))
   assert.ok(text.includes('Title session-b'))
-  const row = findNode(overview, (node) => node.type === 'button' && node.props['data-board-session-id'] === 'session-b')
+  const row = findNode(overview, (node) => node.props?.['data-board-session-id'] === 'session-b')
   row.props.onClick()
   assert.deepEqual(opened.slice(-1), ['session-b'])
 })
@@ -319,7 +327,7 @@ test('the board localizes ticket rows and opens the matching child conversation'
   const diagnostic = 'cannot answer a ticket in phase merged'
   renderedStates = ['', diagnostic]
   const failedAction = humanCard.type({ ...humanCard.props, t: zhT })
-  const details = findNode(failedAction, (node) => node.type === 'details')
+  const details = findNode(failedAction, (node) => node.type === 'details' && node.props?.['data-human-error'] !== undefined)
   assert.ok(details, 'the service error is kept as expandable diagnostic detail')
   assert.equal(flattenText(details.children[0]), '查看错误详情')
   assert.ok(flattenText(details).includes(diagnostic))
@@ -329,4 +337,258 @@ test('the board localizes ticket rows and opens the matching child conversation'
   activeLocale.value = 'en'
   assert.equal(tabs[0].guide[0].title(), 'Open OmniAgent board')
   assert.equal(tabs[0].guide[0].description(), 'View tickets, reviews, and items needing human attention.')
+})
+
+test('the panel presents the board as cards: a meter, a phase strip and collapsible groups', () => {
+  const { mod } = loadClient()
+  const slots = []
+  const dictionaries = []
+  const ctx = {
+    effect: (setup) => setup(),
+    sessions: { subagentAddress: () => undefined, refresh: async () => {} },
+    uiWorkspace: { openSession: () => {} },
+    locale: {
+      register: (namespace, values) => { dictionaries.push({ namespace, values }); return () => {} },
+      bind: (namespace) => (key, values = {}) => {
+        const entry = dictionaries.find((candidate) => candidate.namespace === namespace)
+        const template = entry?.values.zh[key] ?? entry?.values.en[key] ?? key
+        return template.replace(/\{(\w+)\}/g, (match, name) => name in values ? String(values[name]) : match)
+      },
+    },
+    sidebarRightTabs: { register: () => () => {} },
+    slots: {
+      inject: (name, callback) => callback(),
+      register: (registration, component) => { slots.push({ registration, component }); return () => {} },
+    },
+  }
+  mod.apply(ctx)
+  const t = ctx.locale.bind('omniagent.board')
+  const tab = slots.find((entry) => entry.registration.name === 'sidebar.right.pane.tab')
+  const ticket = (id, phase, extra = {}) => ({
+    id, title: `Ticket ${id}`, phase, revision: 1, owner: 'dev', ownerSessionId: 'child-dev',
+    reviewer: 'rev', reviewerSessionId: 'child-rev', createdAt: 0, updatedAt: 0,
+    branch: `feat/${id}`, worktree: `/repo/${id}`, mergeCommit: null, lastRejection: null, ...extra,
+  })
+
+  renderedStates = [{
+    tickets: [ticket('live-ticket', 'developing'), ticket('done-ticket', 'merged', { mergeCommit: 'abcdef0123' })],
+    human: [],
+    release: { ready: false, merged: 1, total: 2 },
+  }]
+  const tree = tab.component({ ...tab.registration.inject(), t, sessionId: 'session-a' })
+
+  const byName = (name) => {
+    const found = []
+    findNode(tree, (node) => { if (node?.type?.name === name) found.push(node); return false })
+    return found
+  }
+
+  const meter = byName('Meter')[0]
+  assert.ok(meter, 'the summary draws a merge meter')
+  assert.ok(findNode(meter.type(meter.props), (node) => node.props?.['data-meter'] !== undefined))
+
+  const distribution = byName('Distribution')[0]
+  assert.ok(distribution, 'the summary draws a phase strip')
+  const slices = findNode(distribution.type(distribution.props), (node) => node.props?.['data-distribution'] !== undefined)
+  assert.equal(slices.children.length, 2, 'one strip segment per phase in play')
+
+  const cards = byName('PhaseCard')
+  assert.equal(cards.length, 2)
+  const stateOf = (card) => {
+    const rendered = card.type({ ...card.props, children: card.children })
+    const toggle = findNode(rendered, (node) => node.type === 'button' && node.props?.['data-phase-toggle'] !== undefined)
+    return { toggle, expanded: toggle.props['aria-expanded'], body: rendered.children.length }
+  }
+  const live = stateOf(cards.find((card) => card.props.label === '开发中'))
+  const done = stateOf(cards.find((card) => card.props.label === '已合并'))
+  assert.equal(live.expanded, true, 'work still in flight starts expanded')
+  assert.equal(done.expanded, false, 'finished work starts folded')
+  assert.ok(done.toggle, 'a folded group still exposes its toggle')
+})
+
+test('the board docks as a rail inside the conversation page, not only as a Sidebar tab', () => {
+  const { mod } = loadClient()
+  const slots = []
+  const dictionaries = []
+  let listeners = 0
+  const ctx = {
+    effect: (setup) => setup(),
+    sessions: {
+      list: { getSnapshot: () => ({ byId: {} }) },
+      subagentAddress: () => undefined,
+      refresh: async () => {},
+    },
+    uiWorkspace: { openSession: () => {} },
+    sidebarRight: {
+      mounted: {
+        getSnapshot: () => 'session-a',
+        subscribe: () => { listeners++; return () => {} },
+      },
+    },
+    locale: {
+      register: (namespace, values) => { dictionaries.push({ namespace, values }); return () => {} },
+      bind: (namespace) => (key, values = {}) => {
+        const entry = dictionaries.find((candidate) => candidate.namespace === namespace)
+        const template = entry?.values.zh[key] ?? entry?.values.en[key] ?? key
+        return template.replace(/\{(\w+)\}/g, (match, name) => name in values ? String(values[name]) : match)
+      },
+    },
+    sidebarRightTabs: { register: () => () => {} },
+    slots: {
+      inject: (name, callback) => callback(),
+      register: (registration, component) => { slots.push({ registration, component }); return () => {} },
+    },
+  }
+  mod.apply(ctx)
+  const t = ctx.locale.bind('omniagent.board')
+
+  const layer = slots.find((entry) => entry.registration.name === 'conversation.hero.frame')
+  assert.ok(layer, 'the rail wraps the conversation content inside the middle column')
+  assert.equal(layer.registration.id, '@omniagent/omni-agent/board/rail')
+
+  const content = { type: 'div', props: { 'data-conversation-scroll': '' }, children: ['conversation'] }
+  // The layer component is a thin binding; resolve it the way the renderer does.
+  const renderLayer = (props) => {
+    const element = layer.component(props)
+    return element.type(element.props)
+  }
+
+  // A blank home carries no board: the layer only passes its children through.
+  renderedStates = []
+  const hero = renderLayer({ hero: true, children: content })
+  assert.deepEqual(hero.children[0].children, [content], 'the blank home keeps the conversation untouched')
+  assert.equal(hero.children[1], null, 'the blank home draws no rail')
+  assert.equal(listeners, 1, 'the rail follows the on-screen Session')
+
+  // With a Session on screen the rail renders the board beside the content.
+  renderedStates = [{ tickets: [], human: [], release: { ready: false, merged: 0, total: 2 } }]
+  const open = renderLayer({ hero: false, children: content })
+  assert.deepEqual(open.children[0].children, [content], 'the conversation keeps its own column')
+  const rail = open.children[1]
+  assert.equal(rail.props['data-omniagent-rail'], 'open')
+  assert.equal(rail.props.style.width, 300, 'the rail takes a fixed track, so the column narrows')
+
+  // The same board body offers a collapse control when the rail renders it.
+  const tab = slots.find((entry) => entry.registration.name === 'sidebar.right.pane.tab')
+  renderedStates = [{ tickets: [], human: [], release: { ready: false, merged: 0, total: 2 } }]
+  const tree = tab.component({ ...tab.registration.inject(), t, sessionId: 'session-a', onCollapse: () => {} })
+  const chip = findNode(tree, (node) => node.type === 'button' && node.props?.['data-rail-collapse'] !== undefined)
+  assert.ok(chip, 'the rail can be collapsed back to a strip')
+  assert.equal(chip.props['aria-label'], '收起看板栏')
+})
+
+test('the rail keeps off when nothing is on screen', () => {
+  const { mod } = loadClient()
+  const slots = []
+  const dictionaries = []
+  const ctx = {
+    effect: (setup) => setup(),
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) }, subagentAddress: () => undefined, refresh: async () => {} },
+    uiWorkspace: { openSession: () => {} },
+    sidebarRight: { mounted: { getSnapshot: () => undefined, subscribe: () => () => {} } },
+    locale: {
+      register: (namespace, values) => { dictionaries.push({ namespace, values }); return () => {} },
+      bind: (namespace) => (key) => dictionaries.find((candidate) => candidate.namespace === namespace)?.values.zh[key] ?? key,
+    },
+    sidebarRightTabs: { register: () => () => {} },
+    slots: { inject: (name, callback) => callback(), register: (registration, component) => { slots.push({ registration, component }); return () => {} } },
+  }
+  mod.apply(ctx)
+  const layer = slots.find((entry) => entry.registration.name === 'conversation.hero.frame')
+  renderedStates = []
+  const content = { type: 'div', props: {}, children: [] }
+  const element = layer.component({ hero: false, children: content })
+  const tree = element.type(element.props)
+  assert.equal(tree.children[1], null, 'no Session on screen means no rail')
+  assert.deepEqual(tree.children[0].children, [content])
+})
+
+test('a ticket row paints the pipeline and offers the one manual action for its phase', () => {
+  const { mod } = loadClient()
+  const slots = []
+  const dictionaries = []
+  const ctx = {
+    effect: (setup) => setup(),
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) }, subagentAddress: () => undefined, refresh: async () => {} },
+    uiWorkspace: { openSession: () => {} },
+    sidebarRight: { mounted: { getSnapshot: () => 'session-a', subscribe: () => () => {} } },
+    locale: {
+      register: (namespace, values) => { dictionaries.push({ namespace, values }); return () => {} },
+      bind: (namespace) => (key, values = {}) => {
+        const entry = dictionaries.find((candidate) => candidate.namespace === namespace)
+        const template = entry?.values.zh[key] ?? entry?.values.en[key] ?? key
+        return template.replace(/\{(\w+)\}/g, (match, name) => name in values ? String(values[name]) : match)
+      },
+    },
+    sidebarRightTabs: { register: () => () => {} },
+    slots: { inject: (name, callback) => callback(), register: (registration, component) => { slots.push({ registration, component }); return () => {} } },
+  }
+  mod.apply(ctx)
+  const t = ctx.locale.bind('omniagent.board')
+  const tab = slots.find((entry) => entry.registration.name === 'sidebar.right.pane.tab')
+
+  const ticket = (id, phase) => ({
+    id, title: `Ticket ${id}`, phase, revision: 1, owner: 'dev', ownerSessionId: 'child-dev',
+    reviewer: 'rev', reviewerSessionId: 'child-rev', createdAt: 0, updatedAt: 0,
+    branch: `feat/${id}`, worktree: `/repo/${id}`, mergeCommit: null, lastRejection: null,
+  })
+  renderedStates = [{
+    tickets: ['specified', 'developing', 'review_pending', 'accepted', 'merged', 'aborted', 'changes_requested']
+      .map((phase, index) => ticket(`t${index}`, phase)),
+    human: [],
+    release: { ready: false, merged: 1, total: 6 },
+  }]
+  const board = tab.component({ ...tab.registration.inject(), t, sessionId: 'session-a' })
+  const rows = []
+  findNode(board, (node) => { if (node?.type?.name === 'TicketRow') rows.push(node); return false })
+
+  const renderRow = (phase, handlers = {}) => {
+    const row = rows.find((entry) => entry.props.ticket.phase === phase)
+    assert.ok(row, `a row for ${phase}`)
+    renderedStates = []
+    return row.type({ ...row.props, t, ...handlers })
+  }
+  const actionOf = (row) => findNode(row, (node) => node.type === 'button' && node.props?.['data-ticket-action'] !== undefined)
+  const segmentsOf = (row) => {
+    const progress = findNode(row, (node) => node?.type?.name === 'TicketProgress')
+    assert.ok(progress, 'the row paints a pipeline')
+    return progress.type(progress.props).children
+  }
+
+  // 每一张单都画出 6 段流水线：绿=已完成，蓝=进行中，红=失败，灰=还没到
+  const calls = []
+  const developing = renderRow('developing', { onContinue: (id) => calls.push(['continue', id]) })
+  const developingSegments = segmentsOf(developing)
+  assert.equal(developingSegments.length, 6)
+  assert.match(developingSegments[0].props.style.background, /state-success/)
+  assert.match(developingSegments[1].props.style.background, /brand-primary/)
+  assert.match(developingSegments[2].props.style.background, /bg-layer-2/)
+  assert.equal(developingSegments[0].props.title, '待派发')
+
+  const review = renderRow('review_pending', { onContinue: (id) => calls.push(['continue', id]) })
+  assert.equal(flattenText(actionOf(review)), '唤醒验收')
+  assert.equal(actionOf(review).props['data-ticket-action'], 'action.review')
+  assert.equal(actionOf(review).props['data-continue-ticket-id'], 't2')
+  actionOf(review).props.onClick()
+  assert.deepEqual(calls, [['continue', 't2']], 'the row wakes the reviewer through the panel')
+
+  const accepted = renderRow('accepted', { onMerge: (id) => calls.push(['merge', id]) })
+  assert.equal(flattenText(actionOf(accepted)), '合并')
+  assert.equal(actionOf(accepted).props['data-merge-ticket-id'], 't3')
+  actionOf(accepted).props.onClick()
+  assert.deepEqual(calls.at(-1), ['merge', 't3'], 'an accepted ticket merges from the panel')
+
+  const dispatched = renderRow('specified', { onContinue: () => {} })
+  assert.equal(flattenText(actionOf(dispatched)), '派发开发')
+  const rework = renderRow('changes_requested', { onContinue: () => {} })
+  assert.equal(flattenText(actionOf(rework)), '让开发者返工')
+  assert.match(segmentsOf(rework)[1].props.style.background, /state-error/, 'a rejected ticket shows red where it stopped')
+
+  const merged = renderRow('merged')
+  assert.equal(actionOf(merged), undefined, 'a finished ticket offers no action')
+  assert.ok(segmentsOf(merged).every((segment) => /state-success/.test(segment.props.style.background)))
+
+  const aborted = renderRow('aborted')
+  assert.equal(actionOf(aborted), undefined)
+  assert.ok(segmentsOf(aborted).every((segment) => /state-error/.test(segment.props.style.background)))
 })

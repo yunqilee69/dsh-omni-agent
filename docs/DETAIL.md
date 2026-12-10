@@ -15,7 +15,9 @@ Select **OmniAgent** as a new chat's mode. Sessions in another mode do not get t
 | `feature_accept` / `feature_reject` | Judge one ticket; a rejection names the criteria that failed and wakes the original developer. The owner can never review its own ticket. |
 | `feature_escalate` | Parks one ticket on a human decision. |
 | `feature_human_list` / `feature_human_answer` | Read the human queue and record the user's decision. |
-| `feature_merge` | Merges exactly one accepted ticket into the integration branch with a merge commit; a conflict aborts and leaves the branch as it was. |
+| `feature_merge` | Merges exactly one accepted ticket into the integration branch with a merge commit; a conflict aborts and leaves the branch as it was. A failure returns the ticket to `accepted`, so `merging` is never a place a ticket can stay. |
+| `feature_merge_complete` | Closes a merge an interrupted run left in `merging`: record the commit it landed in, or put the ticket back to `accepted`. Lead only. |
+| `feature_abort` | Ends one ticket for good with a reason that stays in the history, from any unfinished phase including `merging`. The developer still holding the worktree is told to stop; branch and worktree stay on disk. Lead only. |
 | `feature_release_status` | Reports readiness, the integration head, and merge-request title, body, and command. |
 | `feature_config` | Sets each role's provider, model, reasoning effort, and prompt, plus the repository, branches, worktree root, and MR command. |
 
@@ -28,6 +30,9 @@ The right-Sidebar page shows tickets by phase, the human queue with its answer b
 3. The developer works only in that worktree, then `feature_submit`.
 4. The reviewer judges each criterion: `feature_accept`, or `feature_reject` with ids and evidence. A rejection wakes the same developer on the same worktree.
 5. `feature_merge` per accepted ticket; `feature_release_status` when everything is merged.
+6. When a plan change makes a ticket pointless, `feature_abort` ends it with the reason instead of leaving it on the board forever.
+
+The board file is the record: every tool call, panel request, and notice retry compares the file's `mtime:size:ino` and reloads when another writer touched it, and a write is refused when the file moved underneath it. Editing the JSON by hand is therefore safe, and never silently undone.
 
 ## Configuration
 
