@@ -1,6 +1,5 @@
 /**
- * OmniAgent panel: one right-Sidebar page that reads the Host board and offers
- * the human-only decisions (answer, accept, reject, abort) back to it.
+ * OmniAgent board, project templates, and per-session project controls.
  */
 window.__ModuleLoader__.load({
   id: '@omniagent/omni-agent',
@@ -70,7 +69,60 @@ window.__ModuleLoader__.load({
       'aux.title': '辅助对话（副本）',
       'aux.open': '打开',
       'mark.title': '这个会话有看板',
-
+      'projects.title': 'OmniAgent 子智能体',
+      'projects.templates': '项目模板',
+      'projects.templateImpact': '编辑模板只影响之后绑定该项目的新会话；已有会话继续使用下方只读快照。',
+      'projects.new': '新建模板',
+      'projects.empty': '还没有项目模板。',
+      'projects.loading': '正在读取项目配置…',
+      'projects.loadError': '无法读取项目配置。',
+      'projects.edit': '编辑模板 · {name}',
+      'projects.save': '保存模板',
+      'projects.saving': '正在保存…',
+      'projects.saved': '已保存模板 {name} · v{version}',
+      'projects.closeEditor': '关闭编辑',
+      'projects.reloadEditor': '放弃草稿并载入最新版本',
+      'projects.latestVersion': '模板已更新至 v{version}。',
+      'projects.saveError': '保存模板失败。',
+      'projects.versionConflict': '已有更新的模板版本，当前草稿已保留。',
+      'projects.idHint': '使用 1–40 位字母、数字或连字符，以字母或数字开头。',
+      'projects.default': '默认',
+      'projects.snapshot': '会话项目快照',
+      'projects.session': 'OmniAgent 会话',
+      'projects.pickSession': '选择要查看的会话',
+      'projects.noSessions': '没有可查看的 OmniAgent 会话。',
+      'projects.noBinding': '此会话暂无项目快照。',
+      'projects.readOnly': '只读',
+      'projects.locked': '已锁定',
+      'projects.draft': '发送前可更换',
+      'projects.outdated': '模板现为 v{version}，此会话使用 v{current}。',
+      'projects.heroLabel': '项目',
+      'projects.apply': '应用',
+      'projects.applying': '正在应用…',
+      'projects.applyHint': '下拉选择仅作为待应用项，不会自动切换。发送前请点击「应用」；首条消息只会锁定已应用项目。',
+      'projects.pendingProject': '待应用：{name}。点击「应用」后，此会话将使用该项目。未应用时首条消息仍会锁定当前项目。',
+      'projects.lockedStatus': '已锁定：本会话使用 {name} · v{version}。模板更新不会改变此会话。',
+      'projects.retry': '重试',
+      'projects.openPanel': '打开 OmniAgent 项目模板与会话快照',
+      'projects.applied': '当前项目 {name} · v{version}',
+      'projects.applyError': '应用项目失败。',
+      'projects.lockConflict': '会话已锁定，无法更换项目。',
+      'projects.unknownProject': '该项目已不可用。',
+      'projects.unknownSession': '此会话当前无法设置项目。',
+      'projects.unset': '未设置',
+      'projects.repoWarning': '尚未设置仓库路径；配置仓库前无法派发开发或验收任务。',
+      'project.id': '项目 ID',
+      'project.name': '名称',
+      'project.repo': '仓库路径',
+      'project.baseBranch': '基准分支',
+      'project.integrationBranch': '集成分支',
+      'project.worktreeRoot': '工作树根目录',
+      'project.developer': '开发子智能体',
+      'project.reviewer': '验收子智能体',
+      'project.provider': '模型提供方',
+      'project.model': '模型',
+      'project.reasoningEffort': '推理强度',
+      'project.prompt': '提示词',
     }
     const en = {
       'panel.title': 'OmniAgent board',
@@ -132,7 +184,60 @@ window.__ModuleLoader__.load({
       'aux.title': 'Auxiliary copies',
       'aux.open': 'Open',
       'mark.title': 'This conversation has a board',
-
+      'projects.title': 'OmniAgent subagents',
+      'projects.templates': 'Project templates',
+      'projects.templateImpact': 'Template edits only apply to future sessions that bind this project; existing sessions keep the read-only snapshot below.',
+      'projects.new': 'New template',
+      'projects.empty': 'No project templates yet.',
+      'projects.loading': 'Loading project configuration…',
+      'projects.loadError': 'Could not load project configuration.',
+      'projects.edit': 'Edit template · {name}',
+      'projects.save': 'Save template',
+      'projects.saving': 'Saving…',
+      'projects.saved': 'Saved template {name} · v{version}',
+      'projects.closeEditor': 'Close editor',
+      'projects.reloadEditor': 'Discard draft and load latest version',
+      'projects.latestVersion': 'The template has been updated to v{version}.',
+      'projects.saveError': 'Could not save the template.',
+      'projects.versionConflict': 'A newer version exists. Your draft is still here.',
+      'projects.idHint': 'Use 1–40 letters, digits, or hyphens. Start with a letter or digit.',
+      'projects.default': 'Default',
+      'projects.snapshot': 'Session project snapshot',
+      'projects.session': 'OmniAgent session',
+      'projects.pickSession': 'Choose a session to inspect',
+      'projects.noSessions': 'There are no OmniAgent sessions to inspect.',
+      'projects.noBinding': 'This session has no project snapshot yet.',
+      'projects.readOnly': 'Read only',
+      'projects.locked': 'Locked',
+      'projects.draft': 'Changeable before sending',
+      'projects.outdated': 'The template is now v{version}. This session uses v{current}.',
+      'projects.heroLabel': 'Project',
+      'projects.apply': 'Apply',
+      'projects.applying': 'Applying…',
+      'projects.applyHint': 'The dropdown only stages a project; it does not switch the binding. Select Apply before sending. The first message locks the applied project.',
+      'projects.pendingProject': '{name} is pending. Select Apply to use it in this session. Without applying, the first message still locks the current project.',
+      'projects.lockedStatus': 'Locked: this session uses {name} · v{version}. Template edits do not change this session.',
+      'projects.retry': 'Retry',
+      'projects.openPanel': 'Open OmniAgent project templates and session snapshots',
+      'projects.applied': 'Current project {name} · v{version}',
+      'projects.applyError': 'Could not apply the project.',
+      'projects.lockConflict': 'The session is locked. Its project is fixed.',
+      'projects.unknownProject': 'This project is no longer available.',
+      'projects.unknownSession': 'Project selection is currently unavailable for this session.',
+      'projects.unset': 'Unset',
+      'projects.repoWarning': 'No repository path is configured. Developer and review tasks cannot be dispatched until one is set.',
+      'project.id': 'Project ID',
+      'project.name': 'Name',
+      'project.repo': 'Repository path',
+      'project.baseBranch': 'Base branch',
+      'project.integrationBranch': 'Integration branch',
+      'project.worktreeRoot': 'Worktree root',
+      'project.developer': 'Developer subagent',
+      'project.reviewer': 'Reviewer subagent',
+      'project.provider': 'Model provider',
+      'project.model': 'Model',
+      'project.reasoningEffort': 'Reasoning effort',
+      'project.prompt': 'Prompt',
     }
 
     /** @typedef {keyof typeof zh} BoardLocaleKey */
@@ -810,6 +915,419 @@ window.__ModuleLoader__.load({
       ...rows)
     }
 
+    const PROJECT_PANEL_ID = '@omniagent/omni-agent/projects'
+    const PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/i
+    const PROJECT_FIELDS = [
+      ['name', 'project.name'],
+      ['repo', 'project.repo'],
+      ['baseBranch', 'project.baseBranch'],
+      ['integrationBranch', 'project.integrationBranch'],
+      ['worktreeRoot', 'project.worktreeRoot'],
+    ]
+    const ROLE_FIELDS = [
+      ['provider', 'project.provider'],
+      ['model', 'project.model'],
+      ['reasoningEffort', 'project.reasoningEffort'],
+      ['prompt', 'project.prompt'],
+    ]
+    const fieldStyle = {
+      boxSizing: 'border-box', width: '100%', minWidth: 0, padding: '6px 8px',
+      border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.35))',
+      borderRadius: 6, background: 'var(--dsw-alias-bg-base, transparent)', color: 'inherit',
+      font: 'inherit', fontSize: 12,
+    }
+    const panelStyle = {
+      display: 'flex', flexDirection: 'column', gap: 12, height: '100%', minHeight: 0,
+      overflow: 'auto', padding: '20px 24px 32px', fontSize: 13, color: 'inherit',
+    }
+    const cardStyle = {
+      border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))',
+      borderRadius: 10, padding: 12, background: 'var(--dsw-alias-bg-module-platform, transparent)',
+    }
+    const errorText = (problem, t, fallbackKey) => {
+      const code = problem?.code
+      if (code === 'project-version-conflict') return t('projects.versionConflict')
+      if (code === 'session-config-locked') return t('projects.lockConflict')
+      if (code === 'unknown-project') return t('projects.unknownProject')
+      if (code === 'unknown-session') return t('projects.unknownSession')
+      return problem?.message || t(fallbackKey)
+    }
+    async function projectRequest(path, options) {
+      const response = await fetch(`${API}${path}`, options)
+      const payload = await response.json()
+      if (!response.ok) {
+        const problem = new Error(payload.message ?? payload.error ?? `HTTP ${response.status}`)
+        problem.code = payload.error
+        problem.payload = payload
+        problem.status = response.status
+        throw problem
+      }
+      return payload
+    }
+    function projectsUrl(sessionId) {
+      return `/projects${sessionId === undefined ? '' : `?session=${encodeURIComponent(sessionId)}`}`
+    }
+    function useProjectCatalog(sessionId, refreshKey) {
+      const [catalog, setCatalog] = React.useState({ loading: true, projects: [], binding: null, error: null })
+      const [reload, setReload] = React.useState(0)
+      React.useEffect(() => {
+        const controller = new AbortController()
+        setCatalog((previous) => ({ ...previous, loading: true, error: null }))
+        projectRequest(projectsUrl(sessionId), { signal: controller.signal })
+          .then((value) => {
+            if (!controller.signal.aborted) setCatalog({ ...value, loading: false, error: null })
+          })
+          .catch((problem) => {
+            if (!controller.signal.aborted) setCatalog((previous) => ({ ...previous, loading: false, error: problem }))
+          })
+        return () => controller.abort()
+      }, [sessionId, reload, refreshKey])
+      return [catalog, () => setReload((value) => value + 1), setCatalog]
+    }
+    function emptyProjectDraft() {
+      return {
+        id: '', name: '', repo: '', baseBranch: 'develop', integrationBranch: 'develop', worktreeRoot: '', version: 0,
+        roles: {
+          developer: { provider: '', model: '', reasoningEffort: '', prompt: 'Implement the assigned ticket in its worktree, run relevant tests, then submit a concise summary and test evidence.' },
+          reviewer: { provider: '', model: '', reasoningEffort: '', prompt: 'Review the assigned ticket against every acceptance criterion. Do not edit files; report concrete evidence for each finding.' },
+        },
+      }
+    }
+    const copyProjectDraft = (project) => ({
+      id: project.id,
+      name: project.name ?? '',
+      repo: project.repo ?? '',
+      baseBranch: project.baseBranch ?? '',
+      integrationBranch: project.integrationBranch ?? '',
+      worktreeRoot: project.worktreeRoot ?? '',
+      version: Number.isSafeInteger(project.version) ? project.version : 0,
+      roles: Object.fromEntries(['developer', 'reviewer'].map((role) => [role, {
+        provider: project.roles?.[role]?.provider ?? '',
+        model: project.roles?.[role]?.model ?? '',
+        reasoningEffort: project.roles?.[role]?.reasoningEffort ?? '',
+        prompt: project.roles?.[role]?.prompt ?? '',
+      }])),
+    })
+
+    function ProjectEditor({ project, t, onClose, onSaved, onConflict }) {
+      const [draft, setDraft] = React.useState(() => project === null ? emptyProjectDraft() : copyProjectDraft(project))
+      const [saving, setSaving] = React.useState(false)
+      const [error, setError] = React.useState(null)
+      const isNew = draft.version === 0
+      const newerVersion = project !== null && project.version > draft.version
+      const updateField = (key, value) => setDraft((current) => ({ ...current, [key]: value }))
+      const updateRole = (role, key, value) => setDraft((current) => ({
+        ...current, roles: { ...current.roles, [role]: { ...current.roles[role], [key]: value } },
+      }))
+      const save = async (event) => {
+        event?.preventDefault?.()
+        if (!PROJECT_ID_PATTERN.test(draft.id) || !draft.name.trim()) {
+          setError(new Error(!PROJECT_ID_PATTERN.test(draft.id) ? t('projects.idHint') : t('project.name')))
+          return
+        }
+        setSaving(true)
+        setError(null)
+        try {
+          const { project: result } = await projectRequest('/projects', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ ...draft, id: draft.id.trim(), name: draft.name.trim(), version: isNew ? 0 : draft.version }),
+          })
+          setDraft(copyProjectDraft(result))
+          onSaved(result)
+        } catch (problem) {
+          setError(problem)
+          if (problem.code === 'project-version-conflict') onConflict()
+        } finally {
+          setSaving(false)
+        }
+      }
+      const textControl = (key, label, multiline = false, disabled = false) => h('label', {
+        key, style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: '1 1 220px' },
+      },
+      h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary, inherit)' } }, label),
+      multiline
+        ? h('textarea', {
+          value: draft[key], rows: 4, disabled,
+          onChange: (event) => updateField(key, event.target.value),
+          style: { ...fieldStyle, resize: 'vertical', minHeight: 72 },
+        })
+        : h('input', {
+          value: draft[key], disabled,
+          onChange: (event) => updateField(key, event.target.value),
+          style: { ...fieldStyle, opacity: disabled ? 0.7 : 1 },
+        }))
+      const roleControl = (role, key, label, multiline = false) => h('label', {
+        key: `${role}-${key}`, style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: '1 1 220px' },
+      },
+      h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary, inherit)' } }, label),
+      multiline
+        ? h('textarea', {
+          value: draft.roles[role][key], rows: 4,
+          onChange: (event) => updateRole(role, key, event.target.value),
+          style: { ...fieldStyle, resize: 'vertical', minHeight: 72 },
+        })
+        : h('input', {
+          value: draft.roles[role][key],
+          onChange: (event) => updateRole(role, key, event.target.value),
+          style: fieldStyle,
+        }))
+      return h('form', {
+        onSubmit: save,
+        style: { ...cardStyle, display: 'flex', flexDirection: 'column', gap: 10 },
+      },
+      h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+        h('strong', { style: { flex: 1 } }, t(isNew ? 'projects.new' : 'projects.edit', { name: project?.name ?? '' })),
+        !isNew && h('span', { style: chip('var(--dsw-alias-label-tertiary, #64748b)') }, `v${draft.version}`),
+        newerVersion && h('button', {
+          type: 'button', style: button, onClick: () => { setDraft(copyProjectDraft(project)); setError(null) },
+        }, t('projects.reloadEditor')),
+        h('button', { type: 'button', style: button, onClick: onClose, 'aria-label': t('projects.closeEditor') }, '×')),
+      h('label', { style: { display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 440 } },
+        h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary, inherit)' } }, t('project.id')),
+        h('input', {
+          value: draft.id, disabled: !isNew, autoComplete: 'off', spellCheck: false,
+          onChange: (event) => updateField('id', event.target.value),
+          'aria-describedby': `${PROJECT_PANEL_ID}-id-hint`, style: { ...fieldStyle, opacity: isNew ? 1 : 0.7 },
+        })),
+      h('div', { id: `${PROJECT_PANEL_ID}-id-hint`, style: { ...muted, fontSize: 11, marginTop: -6 } }, t('projects.idHint')),
+      h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+        ...PROJECT_FIELDS.map(([key, label]) => textControl(key, t(label)))),
+      ...['developer', 'reviewer'].map((role) => h('fieldset', {
+        key: role, style: { ...cardStyle, margin: 0, minWidth: 0 },
+      },
+      h('legend', { style: { padding: '0 4px', fontSize: 12, fontWeight: 600 } }, t(`project.${role}`)),
+      h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+        ...ROLE_FIELDS.map(([key, label]) => roleControl(role, key, t(label), key === 'prompt'))))),
+      error === null ? null : h('div', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary, #b91c1c)' } },
+        error.code === 'project-version-conflict' ? t('projects.versionConflict') : error.message || t('projects.saveError')),
+      h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } },
+        h('button', { type: 'button', style: button, onClick: onClose }, t('projects.closeEditor')),
+        h('button', {
+          type: 'submit', disabled: saving,
+          style: { ...primary, opacity: saving ? 0.65 : 1, cursor: saving ? 'wait' : 'pointer' },
+        }, t(saving ? 'projects.saving' : 'projects.save'))))
+    }
+
+    function ProjectPanel({ t, useSessions }) {
+      const sessionState = useSessions((state) => state)
+      const eligibleSessions = (sessionState.ids ?? []).map((id) => sessionState.byId[id]).filter((session) =>
+        session?.projectionValues?.agentPreset === 'omniagent')
+      const [chosenSession, setChosenSession] = React.useState('')
+      const selectedSessionId = eligibleSessions.some((session) => session.id === chosenSession)
+        ? chosenSession
+        : eligibleSessions[0]?.id
+      const selectedSummary = selectedSessionId === undefined ? undefined : sessionState.byId[selectedSessionId]
+      const [catalog, refresh, setCatalog] = useProjectCatalog(undefined)
+      const [editorProject, setEditorProject] = React.useState(undefined)
+      const [notice, setNotice] = React.useState(null)
+      const projects = catalog.projects ?? []
+      const selectedProject = projects.find((project) => project.id === editorProject)
+      const onSaved = (project) => {
+        setCatalog((previous) => ({
+          ...previous,
+          projects: previous.projects.some(({ id }) => id === project.id)
+            ? previous.projects.map((entry) => entry.id === project.id ? project : entry)
+            : [...previous.projects, project],
+        }))
+        setNotice(t('projects.saved', project))
+        setEditorProject(project.id)
+        refresh()
+      }
+      return h('div', { style: panelStyle, 'data-omniagent-project-panel': '' },
+        h('header', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 } },
+          h('div', { style: { minWidth: 180, flex: 1 } },
+            h('strong', { style: { display: 'block', fontSize: 17 } }, t('projects.title')),
+            h('span', { style: { ...muted, display: 'block' } }, t('projects.templates')),
+            h('span', { style: { ...muted, display: 'block', maxWidth: 560 } }, t('projects.templateImpact'))),
+          eligibleSessions.length === 0
+            ? h('span', { style: muted }, t('projects.noSessions'))
+            : h('label', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+              h('span', { style: muted }, t('projects.pickSession')),
+              h('select', {
+                value: selectedSessionId ?? '', onChange: (event) => { setChosenSession(event.target.value); setNotice(null) },
+                style: { ...fieldStyle, width: 'auto', minWidth: 180, maxWidth: 340 },
+                'aria-label': t('projects.pickSession'),
+              }, ...eligibleSessions.map((session) => h('option', { key: session.id, value: session.id }, session.displayTitle || session.id)))),
+          h('button', {
+            type: 'button', style: primary, onClick: () => { setEditorProject(null); setNotice(null) },
+          }, t('projects.new'))),
+        notice === null ? null : h('div', { role: 'status', style: { color: 'var(--dsw-alias-state-success-primary, #15803d)' } }, notice),
+        catalog.loading ? h('div', { role: 'status', style: muted }, t('projects.loading')) : null,
+        catalog.error === null ? null : h('div', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary, #b91c1c)', display: 'flex', alignItems: 'center', gap: 8 } },
+          errorText(catalog.error, t, 'projects.loadError'),
+          h('button', { type: 'button', style: button, onClick: refresh }, t('projects.retry'))),
+        projects.length === 0 && !catalog.loading && catalog.error === null
+          ? h('div', { style: { ...muted, ...cardStyle } }, t('projects.empty'))
+          : null,
+        projects.length === 0 ? null : h('section', { 'aria-label': t('projects.templates'), style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 8 } },
+          ...projects.map((project) => h('div', {
+            key: project.id, style: { ...cardStyle, display: 'flex', flexDirection: 'column', gap: 5 },
+          },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+            h('strong', { style: { flex: 1, overflowWrap: 'anywhere' } }, project.name),
+            h('span', { style: chip('var(--dsw-alias-label-tertiary, #64748b)'), 'aria-label': `v${project.version}` }, `v${project.version}`),
+            project.id === catalog.defaultProjectId ? h('span', { style: chip('var(--dsw-alias-state-business-primary, #2563eb)') }, t('projects.default')) : null),
+          h('code', { style: { ...muted, fontSize: 11 } }, project.id),
+          h('div', { style: { ...muted, overflowWrap: 'anywhere' } }, project.repo || t('projects.unset')),
+          !project.repo && h('div', { role: 'note', style: { color: 'var(--dsw-alias-state-warning-primary, #b45309)', fontSize: 11 } }, t('projects.repoWarning')),
+          h('button', {
+            type: 'button', style: { ...button, alignSelf: 'flex-start' },
+            onClick: () => { setEditorProject(project.id); setNotice(null) },
+          }, t('projects.edit', { name: project.name }))))),
+        editorProject === undefined ? null : h(ProjectEditor, {
+          key: editorProject ?? 'new', project: selectedProject ?? null, t,
+          onClose: () => setEditorProject(undefined), onSaved, onConflict: refresh,
+        }),
+        selectedSessionId === undefined
+          ? h('section', { style: cardStyle }, h('h2', { style: { marginTop: 0, fontSize: 14 } }, t('projects.snapshot')), t('projects.noSessions'))
+          : h(ProjectSnapshot, { key: selectedSessionId, sessionId: selectedSessionId, blank: selectedSummary?.blank, templates: projects, t }),
+      )
+    }
+
+    function ProjectSnapshot({ sessionId, blank, templates, t }) {
+      const [catalog, refresh] = useProjectCatalog(sessionId, blank)
+      const binding = catalog.binding
+      const project = binding?.project
+      const templateVersion = templates.find(({ id }) => id === binding?.projectId)?.version ?? binding?.templateVersion
+      const rows = (fields, values) => h('dl', { style: { margin: 0, display: 'grid', gridTemplateColumns: 'minmax(90px, 1fr) 3fr', gap: '4px 12px' } },
+        ...fields.map(([key, label]) => h(React.Fragment, { key },
+          h('dt', { style: muted }, t(label)),
+          h('dd', { style: { margin: 0, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' } }, values?.[key] || t('projects.unset')))))
+      return h('section', { style: { ...cardStyle, display: 'flex', flexDirection: 'column', gap: 8 }, 'aria-labelledby': `${PROJECT_PANEL_ID}-snapshot-title` },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('strong', { id: `${PROJECT_PANEL_ID}-snapshot-title`, style: { flex: 1 } }, t('projects.snapshot')),
+            h('span', { style: chip('var(--dsw-alias-label-tertiary, #64748b)') }, t('projects.readOnly')),
+            catalog.binding?.locked ? h('span', { style: chip('var(--dsw-alias-state-business-primary, #2563eb)') }, t('projects.locked')) : null),
+          sessionId === undefined && h('div', { style: muted }, t('projects.noBinding')),
+          sessionId !== undefined && catalog.loading && !project && h('div', { role: 'status', style: muted }, t('projects.loading')),
+          sessionId !== undefined && catalog.error && h('div', { role: 'alert' },
+            errorText(catalog.error, t, 'projects.loadError'), ' ',
+            h('button', { type: 'button', style: button, onClick: refresh }, t('panel.refresh'))),
+          sessionId !== undefined && !catalog.loading && !catalog.error && !project && h('div', { style: muted }, t('projects.noBinding')),
+          project && h(React.Fragment, null,
+            h('strong', null, `${project.name} · v${project.version}`),
+            templateVersion > project.version && h('div', { role: 'status', style: muted },
+              t('projects.outdated', { version: templateVersion, current: project.version })),
+            rows([['id', 'project.id'], ...PROJECT_FIELDS.filter(([key]) => key !== 'name')], project),
+            !project.repo && h('div', { role: 'note', style: { color: 'var(--dsw-alias-state-warning-primary, #b45309)' } }, t('projects.repoWarning')),
+            ...['developer', 'reviewer'].map((role) => h('details', { key: role },
+              h('summary', null, t(`project.${role}`)),
+              rows(ROLE_FIELDS, project.roles?.[role])))),
+      )
+    }
+
+    function ProjectIcon({ size = 18 }) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true },
+        h('rect', { x: 9, y: 3, width: 6, height: 5, rx: 1 }),
+        h('path', { d: 'M12 8v4m-6 4v-4h12v4' }),
+        h('rect', { x: 3, y: 16, width: 6, height: 5, rx: 1 }),
+        h('rect', { x: 15, y: 16, width: 6, height: 5, rx: 1 }))
+    }
+
+    function OmniProjectSelector(props) {
+      const { sessionId, useSessions } = props
+      const preset = useSessions((state) => state.byId[sessionId]?.projectionValues?.agentPreset)
+      return preset === 'omniagent' && sessionId !== undefined ? h(HeroProjectSelector, { ...props, key: sessionId }) : null
+    }
+
+    function OmniProjectBadge(props) {
+      const { sessionId, useSessions } = props
+      const preset = useSessions((state) => state.byId[sessionId]?.projectionValues?.agentPreset)
+      return preset === 'omniagent' && sessionId !== undefined ? h(SessionProjectBadge, { ...props, key: sessionId }) : null
+    }
+
+    function HeroProjectSelector({ t, sessionId, useSessions }) {
+      const blank = useSessions((state) => state.byId[sessionId]?.blank)
+      const [catalog, refresh, setCatalog] = useProjectCatalog(sessionId, blank)
+      const [selectedProjectId, setSelectedProjectId] = React.useState('')
+      const [saving, setSaving] = React.useState(false)
+      const [error, setError] = React.useState(null)
+      React.useEffect(() => {
+        const next = catalog.binding?.projectId ?? catalog.defaultProjectId ?? catalog.projects?.[0]?.id ?? ''
+        setSelectedProjectId(next)
+      }, [sessionId, catalog.binding?.projectId, catalog.defaultProjectId])
+      const binding = catalog.binding
+      const locked = binding?.locked === true || error?.code === 'session-config-locked'
+      const selected = (catalog.projects ?? []).find((project) => project.id === selectedProjectId)
+      const canApply = Boolean(selected && selected.id !== binding?.projectId && !locked && !saving && !catalog.loading)
+      const apply = async () => {
+        if (!canApply) return
+        setSaving(true)
+        setError(null)
+        try {
+          const result = await projectRequest('/session-project', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId, projectId: selectedProjectId }),
+          })
+          setCatalog((previous) => ({ ...previous, binding: result.binding }))
+          refresh()
+        } catch (problem) {
+          setError(problem)
+          if (problem.code === 'session-config-locked') refresh()
+        } finally {
+          setSaving(false)
+        }
+      }
+      const currentProject = binding?.project
+      const pendingChange = selected && selected.id !== binding?.projectId
+      return h('div', {
+        'data-omniagent-project-selector': '',
+        style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 170, maxWidth: 300, fontSize: 11 },
+      },
+      h('label', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+        h('span', { style: muted }, t('projects.heroLabel')),
+        h('select', {
+          value: selectedProjectId,
+          disabled: locked || catalog.loading || (catalog.projects ?? []).length === 0,
+          'aria-label': t('projects.heroLabel'),
+          onChange: (event) => { setSelectedProjectId(event.target.value); setError(null) },
+          style: { ...fieldStyle, flex: 1, padding: '4px 6px', fontSize: 11, opacity: locked ? 0.7 : 1 },
+        }, ...(catalog.projects ?? []).map((project) => {
+          const displayed = binding?.projectId === project.id ? currentProject ?? project : project
+          return h('option', { key: project.id, value: project.id }, `${displayed.name} · v${displayed.version}`)
+        }), (catalog.projects ?? []).length === 0 ? h('option', { value: '' }, t('projects.unset')) : null),
+        !locked && h('button', {
+          type: 'button', style: { ...primary, padding: '3px 6px', opacity: canApply ? 1 : 0.55 }, onClick: apply, disabled: !canApply,
+        }, t(saving ? 'projects.applying' : 'projects.apply'))),
+      currentProject && h('span', { style: muted, role: 'status' }, t('projects.applied', currentProject)),
+      locked && currentProject && h('span', { style: muted, role: 'status' }, t('projects.lockedStatus', currentProject)),
+      pendingChange && h('span', { style: muted, role: 'status' }, t('projects.pendingProject', selected)),
+      !locked && h('span', { style: muted }, t('projects.applyHint')),
+      binding?.templateUpdated && currentProject && h('span', { style: muted },
+        t('projects.outdated', { version: binding.templateVersion, current: currentProject.version })),
+      catalog.error === null ? null : h('span', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary, #b91c1c)', display: 'inline-flex', alignItems: 'center', gap: 5 } },
+        errorText(catalog.error, t, 'projects.loadError'),
+        h('button', { type: 'button', style: button, onClick: refresh }, t('projects.retry'))),
+      error === null ? null : h('span', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary, #b91c1c)' } }, errorText(error, t, 'projects.applyError')),
+      )
+    }
+
+    function SessionProjectBadge({ t, sessionId, useSessions }) {
+      const blank = useSessions((state) => state.byId[sessionId]?.blank)
+      const [catalog] = useProjectCatalog(sessionId, blank)
+      const binding = catalog.binding
+      if (!binding?.project) return null
+      const locked = binding.locked === true
+      const title = binding.project.name ?? t('projects.unset')
+      return h('span', {
+        'data-omniagent-project-snapshot': '',
+        role: 'status',
+        'aria-label': locked
+          ? t('projects.lockedStatus', binding.project)
+          : `${t('projects.applied', binding.project)}${binding.templateUpdated ? ` ${t('projects.latestVersion', { version: binding.templateVersion })}` : ''}`,
+        title: `${title}${binding?.project?.version ? ` · v${binding.project.version}` : ''}`,
+        style: {
+          display: 'inline-flex', alignItems: 'center', gap: 5, maxWidth: 190, minHeight: 22,
+          padding: '2px 7px', border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.3))',
+          borderRadius: 999, color: 'var(--dsw-alias-label-secondary, inherit)', fontSize: 10,
+        },
+      },
+      h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, title),
+      binding?.project?.version ? h('span', null, `v${binding.project.version}`) : null,
+      locked ? h('span', { 'aria-label': t('projects.locked') }, '🔒') : null,
+      binding?.templateUpdated === true ? h('span', { title: t('projects.latestVersion', { version: binding.templateVersion }) }, '↑') : null)
+    }
+
 
     // ---------- in-conversation rail ----------
     // `conversation.hero.frame` is an HOC layer around the whole conversation
@@ -1026,6 +1544,24 @@ window.__ModuleLoader__.load({
           label: () => t('overview.title'),
           locale: NS,
         }, OverviewIcon))
+        ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: PROJECT_PANEL_ID,
+          locale: NS,
+        }, ProjectPanel))
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: PROJECT_PANEL_ID,
+          order: 41,
+          label: () => t('projects.title'),
+          locale: NS,
+        }, ProjectIcon))
+        ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
+          name: 'conversation.hero.options', id: PROJECT_PANEL_ID, order: 40, locale: NS,
+        }, OmniProjectSelector))
+        ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+          name: 'conversation.session.header.actions', id: PROJECT_PANEL_ID, order: 40, locale: NS,
+        }, OmniProjectBadge))
         ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
           key: TAB_ID,

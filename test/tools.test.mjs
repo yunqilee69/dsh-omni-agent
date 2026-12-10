@@ -34,7 +34,12 @@ const DEV = { id: 's-dev', name: 'lead/dev' }
 
 /** The stored session behind a live agent, when the test supplies one. */
 function liveSession(agent) {
-  return agent === undefined ? undefined : { id: agent.id, header: agent.session.header }
+  return agent === undefined ? undefined : { id: agent.id, header: agent.session.header, ownEvents: () => [] }
+}
+
+/** One stored Session as the panel and the preset wiring see it. */
+function mockSession(id, preset = 'omniagent') {
+  return { id, header: { agentPreset: preset }, ownEvents: () => [] }
 }
 
 /** A context stub that records tool registrations, deliveries, and the panel route. */
@@ -44,25 +49,31 @@ function fakeCtx(options = {}) {
   const routes = []
   const disposers = []
   const spawned = []
+  const eventHandlers = new Map()
+  const leads = new Map([[LEAD.id, LEAD]])
+  const sessions = new Map([[LEAD.id, mockSession(LEAD.id)]])
+  const created = []
+  const flushed = []
   const services = new Map()
-  const sessions = {
-    flushed: [],
-    created: [],
-    flush: async (session) => { sessions.flushed.push(session) },
-    get: (id) => (id === LEAD.id ? liveSession(options.liveAgent) : undefined),
+  // The union of what the board needs: panel resolution and copy flows read the
+  // session service, while the preset wiring reads agentPresets and events.
+  const sessionsService = {
+    get: (id) => (id === LEAD.id && options.liveAgent !== undefined ? liveSession(options.liveAgent) : sessions.get(id)),
+    list: () => [...sessions.values()],
+    flush: async (session) => { flushed.push(session) },
   }
-  const agents = {
-    get: options.agents ?? (() => undefined),
-    create: async (request) => { sessions.created.push(request); return { agent: { id: request.sessionId } } },
-  }
-  services.set('sessions', sessions)
+  services.set('sessions', sessionsService)
   services.set('agentPresets', options.agentPresets)
   if (options.workspaceRegistry !== undefined) services.set('workspaceRegistry', options.workspaceRegistry)
+  const agents = {
+    get: options.agents ?? ((id) => leads.get(id)),
+    create: async (request) => { created.push(request); return { agent: { id: request.sessionId } } },
+  }
   const ctx = {
     tools: { register: (definition) => { tools.set(definition.name, definition); return () => {} } },
     systemPrompt: { section: () => () => {} },
     subagents: {
-      rootOf: (agent) => (agent?.root === true ? agent : LEAD),
+      rootOf: (agent) => agent?.root === true ? agent : LEAD,
       namesOf: (agent) => ({ self: agent.name ?? agent.id }),
       startActivation: async (spec) => {
         spawned.push(spec)
@@ -79,7 +90,17 @@ function fakeCtx(options = {}) {
       },
     },
     agents,
+    agentPresets: {
+      presetForSession: (session) => options.agentPresets?.presetForSession?.(session) ?? session?.header?.agentPreset ?? null,
+    },
+    sessions: sessionsService,
     get: (name) => services.get(name),
+    on: (event, callback) => {
+      const callbacks = eventHandlers.get(event) ?? []
+      callbacks.push(callback)
+      eventHandlers.set(event, callbacks)
+      return () => {}
+    },
     webServer: { register: (route) => { routes.push(route); return () => {} } },
     // Cordis defers a plugin's callback until the named services exist.
     inject: (names, callback) => {
@@ -89,7 +110,25 @@ function fakeCtx(options = {}) {
     effect: (callback) => { disposers.push(callback()) },
   }
   const call = (name, args, agent) => tools.get(name).execute(args, { agent, signal: new AbortController().signal })
-  return { ctx, tools, deliveries, routes, spawned, sessions, call, dispose: () => disposers.forEach((fn) => fn()) }
+  return {
+    ctx, tools, deliveries, routes, spawned, call,
+    sessions: { created, flushed, get: sessionsService.get, list: sessionsService.list },
+    addSession(id, preset) {
+      const session = mockSession(id, preset)
+      const agent = { id, name: id, root: true }
+      sessions.set(id, session)
+      leads.set(id, agent)
+      this.emit('session/created', session)
+      return agent
+    },
+    selectPreset(id, preset) {
+      const session = sessions.get(id)
+      session.header.agentPreset = preset
+      this.emit('agent-preset/selected', id, preset)
+    },
+    emit: (event, ...args) => { for (const callback of eventHandlers.get(event) ?? []) callback(...args) },
+    dispose: () => disposers.forEach((fn) => fn()),
+  }
 }
 
 test('submit wakes the bound reviewer and reject wakes the owner', async () => {
@@ -157,7 +196,7 @@ test('an undeliverable notice parks only that ticket', async () => {
   }
 })
 
-test('role configuration reaches the spawned agent', async () => {
+test('role configuration updates only the selected session template for future sessions', async () => {
   const { root, repo } = makeRepo()
   const harness = fakeCtx()
   applyBoard(harness.ctx, {
@@ -177,13 +216,20 @@ test('role configuration reaches the spawned agent', async () => {
       reasoning_effort: 'high',
       prompt: 'Custom developer persona.',
     }, LEAD)
-    const dispatched = await harness.call('feature_dispatch', { ticket_id: ticket.id, role: 'developer' }, LEAD)
-    assert.equal(dispatched.ticket.phase, 'developing')
+    const original = await harness.call('feature_dispatch', { ticket_id: ticket.id, role: 'developer' }, LEAD)
+    assert.equal(original.ticket.phase, 'developing')
     assert.equal(harness.spawned.length, 1)
-    assert.deepEqual(harness.spawned[0].agentOptions, {
+    assert.equal(harness.spawned[0].agentOptions, undefined, 'the already pinned ticket uses its captured default role')
+    assert.doesNotMatch(harness.spawned[0].prompt[0].text, /Custom developer persona\./)
+
+    const lead2 = harness.addSession('s-lead-2')
+    const future = await harness.call('feature_specify', { title: 'Future CSV', acceptance: ['exports'] }, lead2)
+    const updated = await harness.call('feature_dispatch', { ticket_id: future.id, role: 'developer' }, lead2)
+    assert.equal(updated.ticket.phase, 'developing')
+    assert.deepEqual(harness.spawned[1].agentOptions, {
       provider: 'omnigate', model: 'deepseek-v4.1-flash', reasoningEffort: 'high',
     })
-    assert.match(harness.spawned[0].prompt[0].text, /Custom developer persona\./)
+    assert.match(harness.spawned[1].prompt[0].text, /Custom developer persona\./)
   } finally {
     harness.dispose()
   }
@@ -302,7 +348,7 @@ test('a saved reviewer incident with a lead binding can dispatch an independent 
 test('the panel API scopes tickets to one session and lists every board', async () => {
   const { root, repo } = makeRepo()
   const harness = fakeCtx()
-  const secondLead = { id: 's-lead-2', name: 'lead-2', root: true }
+  const secondLead = harness.addSession('s-lead-2')
   applyBoard(harness.ctx, {
     repo,
     baseBranch: 'main',
@@ -395,6 +441,7 @@ test('the auxiliary conversation copies the context and sends nothing', async ()
     name: 'lead',
     session: {
       header: { cwd: repo },
+      ownEvents: () => [],
       snapshotEvents: () => [
         { type: 'session/start', seq: 0, time: 1, data: {} },
         { type: 'user/message', seq: 1, time: 2, data: { id: 'm-1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] } },
