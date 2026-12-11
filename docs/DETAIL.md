@@ -19,7 +19,7 @@ Select **OmniAgent** as a new chat's mode. Sessions in another mode do not get t
 | `feature_merge_complete` | Closes a merge an interrupted run left in `merging`: record the commit it landed in, or put the ticket back to `accepted`. Lead only. |
 | `feature_abort` | Ends one ticket for good with a reason that stays in the history, from any unfinished phase including `merging`. The developer still holding the worktree is told to stop; branch and worktree stay on disk. Lead only. |
 | `feature_release_status` | Reports readiness, the integration head, and merge-request title, body, and command. |
-| `feature_config` | Sets each role's provider, model, reasoning effort, and prompt, plus the repository, branches, worktree root, and MR command. |
+| `feature_config` | Sets each role's provider, model, reasoning effort, and prompt, plus the branches and MR command. The repository and worktree root follow the conversation's working directory. |
 
 The right-Sidebar page shows tickets by phase, the human queue with its answer buttons, and the release state. Each bound developer and reviewer name is a button that opens that subagent's conversation through the official session address and workspace navigation services. Plugin chrome is localized to the DSH UI language (Chinese and English); ticket titles, acceptance text, agent names, Git branches, and paths remain verbatim. It reads the Host board over `/omniagent/api/board` and posts decisions to `/omniagent/api/decide`.
 
@@ -36,13 +36,14 @@ The board file is the record: every tool call, panel request, and notice retry c
 
 ## Configuration
 
-The row's `config` (and `feature_config` at runtime) holds `repo`, `baseBranch`, `integrationBranch`, `worktreeRoot`, `boardFile`, and `mrCommand`. Role defaults live in the board file, so `feature_config` changes survive restart.
+The row's `config` holds `baseBranch`, `integrationBranch`, an optional `boardFile`, `mrCommand`, and `notifyRetryMs`. The repository and worktree root are derived from the Session's working directory: `repo` is that directory's Git top level, and `worktreeRoot` is `<repo>/.omniagent/worktrees`. The plugin writes `.omniagent/` into the repository's local `.git/info/exclude`, so the main checkout stays clean. Board state lives at `$DSH_HOME/omniagent/board.json` (`~/.dsh/omniagent/board.json` by default), one board per Host. Role defaults live in the board file, so `feature_config` changes survive restart.
 
 ## Limits
 
 - A worktree is a suggested write scope, not a sandbox: an agent can still write outside it.
 - DSH can resume a continuable child when a notice arrives. A delivery failure is shown in the ticket's human queue. When review is resumed after a delivery incident, the lead can dispatch a reviewer again.
 - The panel API answers only loopback clients, but it is not authenticated: any local process can post a decision, recorded as the user's. Keep the board on a machine you trust.
+- Worktrees live inside the repository, under `.omniagent/worktrees`; `.git/info/exclude` keeps them out of `git status`, but `git clean -fdx` still deletes them.
 - The board and the panel route live in the Host row, so the panel works with or without an OmniAgent session; only the tools are scoped to the mode.
 - A preset whose plugin rows fail config validation disappears from the mode picker instead of showing the diagnostic there; check the plugin inventory when a newly declared mode does not appear.
 - The board does not push or open the merge request unless `mrCommand` is configured; it hands over the head, the title, the body, and the command.

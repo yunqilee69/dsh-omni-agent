@@ -1,6 +1,7 @@
 /** Project template revisioning and immutable per-session project selection. */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -17,11 +18,13 @@ function context(t) {
   })
   const handlers = new Map()
   const sessions = new Map()
+  const workspaces = new Map()
   const routes = []
   const ctx = {
     agents: { get: () => undefined },
     agentPresets: { presetForSession: (session) => session.header?.agentPreset ?? null },
     sessions: { get: (id) => sessions.get(id), list: () => [...sessions.values()] },
+    workingDirectory: { get: (session) => workspaces.get(session.id) },
     subagents: {},
     on: (event, callback) => {
       handlers.set(event, [...(handlers.get(event) ?? []), callback])
@@ -48,7 +51,7 @@ function context(t) {
     }).then(() => ({ status, result }))
   }
   return {
-    sessions, invoke, request,
+    root, sessions, workspaces, invoke, request,
     selectPreset(id, preset) {
       const session = sessions.get(id)
       session.header.agentPreset = preset
@@ -94,6 +97,8 @@ test('draft sessions can switch projects; first user input locks the captured ve
   response = await harness.request('GET', `/omniagent/api/projects?session=${draft.id}`)
   assert.equal(response.result.binding.project.name, 'Alpha')
   assert.equal(response.result.binding.templateUpdated, true)
+  const boardView = await harness.request('GET', `/omniagent/api/board?session=${draft.id}`)
+  assert.deepEqual(boardView.result.team, { id: 'alpha', name: 'Alpha', version: 1 }, 'the board uses the session snapshot, even after the team is edited')
   response = await harness.request('POST', '/omniagent/api/session-project', { sessionId: draft.id, projectId: 'alpha' })
   assert.equal(response.result.binding.project.name, 'Alpha', 'reselecting the same project must not refresh its snapshot')
 
@@ -145,4 +150,26 @@ test('project API rejects non-Omni sessions and templates do not override privat
   response = await harness.request('POST', '/omniagent/api/session-project', { sessionId: 'ordinary', projectId: 'safe' })
   assert.equal(response.status, 409)
   assert.equal(response.result.error, 'unknown-session')
+})
+
+test('a team without repository paths binds to the session workspace', async (t) => {
+  const harness = context(t)
+  const repo = join(harness.root, 'repo')
+  execFileSync('git', ['init', '-q', '-b', 'main', repo])
+  execFileSync('git', ['-C', repo, 'config', 'user.email', 'test@example.com'])
+  execFileSync('git', ['-C', repo, 'config', 'user.name', 'Test'])
+  writeFileSync(join(repo, 'a.txt'), 'base\n')
+  execFileSync('git', ['-C', repo, 'add', '.'])
+  execFileSync('git', ['-C', repo, 'commit', '-qm', 'base'])
+
+  const draft = fresh('workspace-draft')
+  harness.sessions.set(draft.id, draft)
+  harness.workspaces.set(draft.id, repo)
+  harness.invoke('session/created', draft)
+
+  const response = await harness.request('GET', `/omniagent/api/projects?session=${draft.id}`)
+  assert.equal(response.status, 200)
+  const toplevel = execFileSync('git', ['-C', repo, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
+  assert.equal(response.result.binding.project.repo, toplevel)
+  assert.equal(response.result.binding.project.worktreeRoot, join(toplevel, '.omniagent', 'worktrees'))
 })

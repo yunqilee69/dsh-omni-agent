@@ -17,7 +17,7 @@ import { runtime } from './lib/runtime.js'
 export const name = 'omniagent-board'
 
 /** Host services the board needs. The web server is awaited separately. */
-export const inject = ['subagents', 'agents', 'sessions', 'agentPresets']
+export const inject = ['subagents', 'agents', 'sessions', 'agentPresets', 'workingDirectory']
 
 /** JSON body read from one panel request. */
 async function readJson(request) {
@@ -51,7 +51,7 @@ function fromLoopback(request) {
 /**
  * Build the board, publish it for the preset row, and keep it reachable.
  * @param ctx - host context with subagents, agents, and (usually) a web server.
- * @param config - repository, branches, worktree root, board file, MR command.
+ * @param config - optional branches, board file, and MR command overrides.
  */
 export function apply(ctx, config = {}) {
   const configured = {
@@ -62,7 +62,11 @@ export function apply(ctx, config = {}) {
     boardFile: config.boardFile ?? '',
     mrCommand: config.mrCommand ?? '',
   }
-  const file = configured.boardFile !== '' ? resolve(configured.boardFile) : join(homedir(), '.omniagent', 'board.json')
+  // Board state belongs beside the rest of the Harness user data, not inside a
+  // workspace: one Host owns one board for every conversation it serves. Tests
+  // and unusual deployments can still override the path explicitly.
+  const dshHome = (process.env.DSH_HOME ?? '') !== '' ? resolve(process.env.DSH_HOME) : join(homedir(), '.dsh')
+  const file = configured.boardFile !== '' ? resolve(configured.boardFile) : join(dshHome, 'omniagent', 'board.json')
   const data = board.loadBoard(file, configured)
   // The file is the record, not a copy of this process's memory: an editor, a
   // script, or a second host can rewrite it while this one runs. Every entry
@@ -99,22 +103,76 @@ export function apply(ctx, config = {}) {
 
   const defaultProject = () => data.projects[data.defaultProjectId] ?? data.projects[Object.keys(data.projects)[0]]
   const legacyProject = { ...data.projects.default, ...data.settings, version: 1 }
-  const projectFor = (sessionId) => data.sessionProjects[sessionId]?.project ?? defaultProject()
-  const ticketProject = (ticket) => ticket.project ?? legacyProject
+
+  /** Effective directory of one Session, from the live service or its header. */
+  const workspaceOf = (sessionId) => {
+    if (sessionId === undefined) return undefined
+    const session = ctx.sessions.get(sessionId)
+    if (session === undefined) return undefined
+    const service = ctx.workingDirectory ?? ctx.get?.('workingDirectory')
+    try {
+      const directory = service?.get?.(session)
+      if (typeof directory === 'string' && directory !== '') return directory
+    } catch { /* fall back to the recorded original directory */ }
+    const recorded = session.header?.cwd
+    return typeof recorded === 'string' && recorded !== '' ? recorded : undefined
+  }
+
+  /**
+   * Fill the two filesystem paths a project binding needs. They follow the
+   * Session's working directory, so a conversation opened inside a repository
+   * needs no directory configuration; an explicit value from an older board
+   * still wins.
+   */
+  const deriveProject = (project, sessionId) => {
+    const snapshot = board.projectSnapshot(project ?? {})
+    if (!snapshot.repo && sessionId !== undefined) {
+      const workspace = workspaceOf(sessionId)
+      if (workspace !== undefined) snapshot.repo = git.toplevel(workspace) ?? ''
+    }
+    if (!snapshot.worktreeRoot && snapshot.repo) {
+      snapshot.worktreeRoot = join(snapshot.repo, '.omniagent', 'worktrees')
+    }
+    return snapshot
+  }
+
+  const projectFor = (sessionId) => {
+    const binding = sessionId === undefined ? undefined : data.sessionProjects[sessionId]
+    const project = binding?.project ?? defaultProject()
+    if (binding?.project?.repo && binding.project.worktreeRoot) return binding.project
+    return deriveProject(project, sessionId)
+  }
+  const ticketProject = (ticket) => {
+    if (ticket.project !== null && ticket.project !== undefined) {
+      return ticket.project.repo && ticket.project.worktreeRoot
+        ? ticket.project
+        : deriveProject(ticket.project, ticket.sessionId)
+    }
+    const binding = ticket.sessionId === undefined ? undefined : data.sessionProjects[ticket.sessionId]
+    if (binding?.project !== undefined) {
+      return binding.project.repo && binding.project.worktreeRoot
+        ? binding.project
+        : deriveProject(binding.project, ticket.sessionId)
+    }
+    return deriveProject(legacyProject, ticket.sessionId)
+  }
   const ticketLead = (ticket) => ticket.sessionId
     ? ctx.agents.get(ticket.sessionId)
     : leadAgent
   const repo = (project = defaultProject()) => {
     const value = project?.repo
-    if (!value) throw new Error('omniagent: no repository configured. Choose a project in the Subagents panel.')
+    if (!value) {
+      throw new Error(
+        'omniagent: no git repository for this conversation. Open the conversation inside a git repository, '
+          + 'or set the team repository explicitly.',
+      )
+    }
     return isAbsolute(value) ? value : resolve(value)
   }
   const worktreeRoot = (project = defaultProject()) => {
     const value = project?.worktreeRoot
     if (value) return resolve(value)
-    const repository = repo(project)
-    const key = createHash('sha256').update(repository).digest('hex').slice(0, 12)
-    return join(repository, '..', '.omniagent-worktrees', key)
+    return join(repo(project), '.omniagent', 'worktrees')
   }
   const integrationWorktree = (project) => {
     const repository = repo(project)
@@ -144,11 +202,22 @@ export function apply(ctx, config = {}) {
     let binding = data.sessionProjects[sessionId]
     if (binding === undefined) {
       const parentId = session?.header?.parentSession
-      const parent = parentId ? data.sessionProjects[parentId] : undefined
+      let parent = parentId ? data.sessionProjects[parentId] : undefined
+      // A subagent Session inherits the conversation that dispatched it. Resolve
+      // that binding first when startup order put the child ahead of its parent,
+      // so the child does not mistake its own worktree for the repository.
+      if (parent === undefined && parentId !== undefined) {
+        const parentSession = ctx.sessions.get(parentId)
+        if (parentSession !== undefined && isOmniAgentSession(parentSession)) {
+          parent = ensureSessionProject(parentId)
+        }
+      }
       locked ||= parent !== undefined
-      const project = parent?.project ?? (locked ? legacyProject : defaultProject())
-      binding = { projectId: project.id, project: board.projectSnapshot(project), locked: false }
+      const project = parent?.project ?? defaultProject()
+      binding = { projectId: project.id, project: deriveProject(project, sessionId), locked: false }
       data.sessionProjects[sessionId] = binding
+    } else {
+      binding.project = deriveProject(binding.project, sessionId)
     }
     if (locked) board.lockSessionProject(data, sessionId)
     return binding
@@ -157,8 +226,12 @@ export function apply(ctx, config = {}) {
     if (!isOmniAgentSession(session)) return
     const previous = data.sessionProjects[session.id]
     const wasLocked = previous?.locked === true
+    const before = previous?.project
     const binding = ensureSessionProject(session.id)
-    if (previous === undefined || wasLocked !== (binding.locked === true)) save()
+    const changedPaths = before === undefined
+      || before.repo !== binding.project.repo
+      || before.worktreeRoot !== binding.project.worktreeRoot
+    if (previous === undefined || wasLocked !== (binding.locked === true) || changedPaths) save()
   }
   ctx.on('session/created', initializeSession)
   ctx.on('agent-preset/selected', (sessionId, preset) => {
@@ -348,6 +421,7 @@ export function apply(ctx, config = {}) {
     // that board's project supplies the settings the panel reads.
     const sessionId = boardSessionOf(requestedSessionId)
     const activeProject = projectFor(sessionId)
+    const boundProject = data.sessionProjects[sessionId]?.project
     return {
       settings: {
         repo: activeProject.repo,
@@ -358,6 +432,9 @@ export function apply(ctx, config = {}) {
         boardFile: file,
       },
       roles: activeProject.roles,
+      team: boundProject === undefined ? null : {
+        id: boundProject.id, name: boundProject.name, version: boundProject.version ?? 1,
+      },
       sessionId: sessionId ?? null,
       requestedSessionId: requestedSessionId ?? null,
       auxiliary: board.listAux(data, sessionId),
@@ -871,6 +948,9 @@ export function apply(ctx, config = {}) {
             if (!isOmniAgentSession(session)) throw new board.BoardError('unknown-session', 'project selection requires a live OmniAgent session')
             initializeSession(session)
             board.selectSessionProject(data, sessionId, projectId)
+            // The selected template carries roles and branches only; the
+            // repository and worktree root belong to this conversation.
+            ensureSessionProject(sessionId)
             save()
             send(response, 200, { binding: projectPayload(sessionId) })
             return

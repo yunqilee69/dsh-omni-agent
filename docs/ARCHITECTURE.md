@@ -2,7 +2,7 @@
 
 本文说明 OmniAgent 插件**要解决什么问题、用了 DSH 的哪些原生能力、哪些没有用、以及代码是怎么组织的**。面向想改它、审它、或者判断该不该用它的人。
 
-- 安装位置：`/Volumes/DevDisk/project/OmniAgent`
+- 安装位置：`~/project/cloudomni/dsh-omni-agent`
 - 包名：`@omniagent/omni-agent`
 - 形态：一个 bundle，含 **1 条 Host 行** + **1 个智能体模式（agent preset）**
 
@@ -98,7 +98,7 @@ OmniAgent 需要的东西它不提供，而且是官方文档明确写出来的�
 
 为什么必须拆成两行：
 
-1. **工具必须在模式里**。否则 standard 会话也会看到 14 个 `feature_*` 工具，等于把流程泄漏到所有对话。
+1. **工具必须在模式里**。否则 standard 会话也会看到 17 个 `feature_*` 工具，等于把流程泄漏到所有对话。
 2. **面板必须在 Host 里**。看板要跨会话常驻；而且 DSH 的客户端模块扫描**只认包根行**，子路径行（如 `…/service`）不会被当作 client row。所以包根必须是 Host，工具只能放 `./tools` 子路径。
 
 两半在同一进程内用 `lib/runtime.js` 交接（Node 按真实路径缓存 ESM，两行拿到同一个对象）：
@@ -112,7 +112,7 @@ preset 行 apply() →  const api = runtime.board
 
 ## 5. 数据模型与状态机
 
-工单存在一个 JSON 文件里（默认 `~/.omniagent/board.json`，可配置），写入是 **写临时文件 + rename** 的原子替换。
+工单存在一个 JSON 文件里（默认 `$DSH_HOME/omniagent/board.json`，通常是 `~/.dsh/omniagent/board.json`；可用 `boardFile` 覆盖），写入是 **写临时文件 + rename** 的原子替换。
 
 ```ts
 Ticket {
@@ -190,6 +190,8 @@ transition() 成功
 | 冲突 | `merge --abort`，返回原因，工单转人工 | develop 和工作区原样不动 |
 | 集成分支被占用 | `worktree add` 失败时先 `worktree prune` 重试，仍不行就报出占用者路径与两种解法 | 错误可操作，工单退回 `accepted` 可重试 |
 | 并发 | 进程内 promise 链，一次只合一张单 | 不会交错写 git |
+
+工单的仓库与 worktree 根目录**不来自配置**：`repo` 取会话工作区所在仓库的 toplevel，`worktreeRoot` 为 `<repo>/.omniagent/worktrees`。第一次建 worktree 前，插件把 `.omniagent/` 写进 `.git/info/exclude`（linked worktree 通过 `--git-common-dir` 找到公共 git 目录），所以主 checkout 的 `git status` 不会多出这个目录，也不改用户仓库的 `.gitignore`。旧 board 里显式写下的 `repo` / `worktreeRoot` 仍然优先，便于兼容。
 
 `feature_merge` 还会检查分支相对 `baseCommit` 有没有新提交，没有就拒绝——这是对"空合并"的二次防护。
 
@@ -280,8 +282,8 @@ POST /omniagent/api/continue { ticketId, sessionId }
 `feature_escalate` 的工具描述要求代理用**用户当前使用的语言**写 `question` 和 `options`（中文用户写中文），由测试锁定这条契约。
 
 - 看板只在**对话页内**（`conversation.hero.frame` 的 flex 分栏），右栏不再提供看板 tab；跨对话看整页用左侧面板列表的「看板总览」。
-- **对话页内常驻窄栏**（默认形态）：座位是 `conversation.hero.frame`——一个包住整个对话内容（视图区 + 输入区）的 HOC 层。它外面套一个 flex row：对话保持 `flex: 1`，看板拿一条固定 300px 的轨道，于是**中栏自己被压窄**，不是浮层、不是 `padding` 占位、也不是多出来的一层。容器宽度 < 720px 时（例如右栏里的对话标签页）这条栏自动不出现。
-- 这个 HOC 是 root scope，拿不到会话 prop，所以它向 `ctx.sidebarRight.mounted`（"当前在屏会话"）要会话 id，并订阅它的变化；空会话起始页（`hero`）与"无在屏会话"两种情况都不画这条栏。收起状态存在 `localStorage` 的 `omniagent.rail.collapsed`。
+- **对话页内常驻窄栏**（默认形态）：座位是 `conversation.hero.frame`——一个包住整个对话内容（视图区 + 输入区）的 HOC 层。它外面套一个 flex row：对话保持 `flex: 1`，看板拿一条固定 300px 的轨道，于是**中栏自己被压窄**，不是浮层、不是 `padding` 占位、也不是多出来的一层。容器宽度 < 720px 时不显示；右侧辅助对话标签还会通过 `[data-sidebar-chat]` 标记无条件排除，避免在辅助聊天里再嵌套一个看板。
+- 这个 HOC 在 root scope 中从 `ctx.sidebarRight.mounted` 获取当前在屏会话 ID，从 `ctx.sessions.list` 读取会话的预设，并订阅两者的变化。只有确认预设是 `omniagent` 时才挂载看板。空白起始页（`hero`）不显示看板。收起状态存在 `localStorage` 的 `omniagent.rail.collapsed`。
 - 3 秒轮询 `/omniagent/api/board`；决策 `POST /omniagent/api/decide`。
 - 只接受 loopback 来源（`127.0.0.1` / `::1`），但不是鉴权的——本机任何进程都能调用。
 - 按阶段分组；顶部是「待你处理」区（选项按钮 + 自由输入 + 终止）。
@@ -327,6 +329,8 @@ feature_config role=reviewer  prompt="..."
 ```
 
 留空即继承主代理的路由。这些值写在工单文件的 `settings.roles` 里，重启后仍在，并在 `spawn()` 时作为 `agentOptions` 与 prompt 前缀传给子代理。
+
+`feature_config` 不再接受 `repo` / `worktree_root`：目录由会话工作区推导，面板只读展示推导结果；分支和 `mr_command` 仍可编辑。
 
 ---
 
@@ -397,8 +401,8 @@ feature_config role=reviewer  prompt="..."
 ## 18. 如何验证
 
 ```bash
-cd /Volumes/DevDisk/project/OmniAgent
-npm test        # 51 项
+cd ~/project/cloudomni/dsh-omni-agent
+npm test        # 56 项
 ```
 
 覆盖：状态迁移与 CAS、角色校验、打回重开、通知投递与失败降级、Git 合并与冲突回滚、**工单按会话隔离与总览接口**、**继续接口**、**辅助对话：只复制上下文、不发消息、不压缩**、**会话行标记**、时间显示、中英文案、工单行按钮 → `subagentAddress` → `openSession` 的跳转路径、以及总览行 → 打开对应会话。

@@ -1,7 +1,5 @@
 /**
- * Client-module smoke test: the browser factory registers one right-Sidebar tab
- * type and its body without touching the DOM, so the panel wiring is checked
- * without a browser.
+ * Client-module regression tests for the conversation rail and sidebar panels.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -52,7 +50,7 @@ function findNode(node, predicate) {
 }
 
 /** Load the client module through a stub module loader. */
-function loadClient() {
+function loadClient({ onStateChange = () => {} } = {}) {
   const registrations = { tabs: [], slots: [] }
   let factory
   const window = {
@@ -64,9 +62,10 @@ function loadClient() {
     if (name === 'react') {
       return {
         createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
-        useState: (initial) => [renderedStates.shift() ?? (typeof initial === 'function' ? initial() : initial), () => {}],
+        useState: (initial) => [renderedStates.shift() ?? (typeof initial === 'function' ? initial() : initial), (value) => onStateChange(initial, value)],
         useCallback: (fn) => fn,
         useEffect: (fn) => { fn() },
+        useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
       }
     }
     if (name === '@deepseek-ai/dsh-client-locale/client') return {}
@@ -80,11 +79,13 @@ function loadClient() {
   return { mod, registrations }
 }
 
+const conversationHost = { closest: () => null }
+
 /** Render the board body the conversation rail mounts (the tab type is gone). */
 function railBoard(slots, t, { payload, states, props = {} } = {}) {
   const layer = slots.find((entry) => entry.registration.name === 'conversation.hero.frame')
   assert.ok(layer, 'the rail layer registers')
-  renderedStates = []
+  renderedStates = [conversationHost]
   const element = layer.component({ hero: false, children: null })
   const frame = element.type(element.props)
   const boardElement = findNode(frame, (node) => node?.type?.name === 'Board')
@@ -95,7 +96,7 @@ function railBoard(slots, t, { payload, states, props = {} } = {}) {
 
 test('the client module registers the board surfaces it draws', () => {
   const { mod } = loadClient()
-  assert.deepEqual(mod.inject, ['locale', 'remote', 'sessions', 'uiWorkspace', 'slots', 'sidebarRight'])
+  assert.deepEqual(mod.inject, ['locale', 'remote', 'sessions', 'uiWorkspace', 'slots', 'sidebarRight', 'layout'])
   assert.equal(typeof mod.apply, 'function')
 })
 
@@ -109,7 +110,7 @@ test('one conversation asks for its own board, and the overview lists every boar
   const ctx = {
     effect: (setup) => setup(),
     sessions: {
-      list: { getSnapshot: () => ({ byId: {} }) },
+      list: { getSnapshot: () => ({ ids: ['session-a'], byId: { 'session-a': { id: 'session-a', projectionValues: { agentPreset: 'omniagent' } } } }), subscribe: () => () => {} },
       subagentAddress: (id) => (id === 'aux-child' || id === 'session-copy'
         ? { parentSessionId: 'session-a', childSessionId: id, mode: 'continuable' }
         : undefined),
@@ -184,13 +185,161 @@ test('one conversation asks for its own board, and the overview lists every boar
   assert.deepEqual(opened.slice(-1), ['session-b'])
 })
 
+test('the board team link opens the resolved session’s team and the picker can switch sessions', () => {
+  const { mod } = loadClient()
+  const slots = []
+  const panels = []
+  const panelListeners = new Set()
+  let activePanelId = null
+  const byId = {
+    child: { id: 'child', projectionValues: { agentPreset: 'omniagent' } },
+    parent: { id: 'parent', projectionValues: { agentPreset: 'omniagent' } },
+    standard: { id: 'standard', projectionValues: { agentPreset: 'standard' } },
+  }
+  const sessions = { ids: Object.keys(byId), byId, phase: 'ready' }
+  const layout = {
+    panelInfo: {
+      getSnapshot: () => ({ activePanelId }),
+      subscribe: (listener) => { panelListeners.add(listener); return () => panelListeners.delete(listener) },
+    },
+    selectPanel: (id) => { activePanelId = id; panels.push(id); for (const listener of panelListeners) listener() },
+  }
+  mod.apply({
+    effect: (setup) => setup(),
+    sessions: { list: { getSnapshot: () => sessions, subscribe: () => () => {} } },
+    sidebarRight: { mounted: { getSnapshot: () => 'child', subscribe: () => () => {} } },
+    locale: { register: () => () => {}, bind: () => (key) => key },
+    layout,
+    slots: { inject: (_name, register) => register(), register: (registration, component) => slots.push({ registration, component }) },
+  })
+
+  const team = { id: 'alpha', name: 'Alpha', version: 2 }
+  const board = railBoard(slots, (key) => key, { payload: { sessionId: 'parent', team } })
+  const link = findNode(board, (node) => node.props?.['data-open-team'] === team.id)
+  assert.match(flattenText(link), /Alpha/)
+  link.props.onClick()
+  const panelId = '@omniagent/omni-agent/projects'
+  assert.deepEqual(panels, [panelId])
+  const entry = slots.find(({ registration }) => registration.name === 'sidebar.panellist' && registration.id === panelId)
+  assert.ok(entry, 'team management is also available from the sidebar')
+
+  // Leaving through a different sidebar panel clears the board-originated pin;
+  // reopening team management follows the currently active conversation.
+  layout.selectPanel('@omniagent/omni-agent/board')
+  layout.selectPanel(panelId)
+  const panel = slots.find(({ registration }) => registration.name === 'main' && registration.key === panelId)
+  const props = { ...panel.registration.inject(), t: (key) => key, useSessions: (select) => select(sessions) }
+  const panelEntry = panel.component(props)
+  assert.equal(findNode(panelEntry, (node) => node.type === 'select').props.value, 'child')
+  const header = findNode(panelEntry, (node) => node.type === 'header')
+  assert.equal(header.props.style.position, 'sticky')
+  const returnButton = findNode(header, (node) => node.props?.['data-return-conversation'] !== undefined)
+  assert.ok(returnButton, 'the return button stays in the sticky header')
+  returnButton.props.onClick()
+  assert.equal(activePanelId, null, 'returning restores the normal conversation panel')
+  // The return action clears the pinned team selection; reopen from the board
+  // before asserting that a child click targets its resolved owner.
+  link.props.onClick()
+  const render = () => {
+    renderedStates = []
+    return panel.component(props)
+  }
+  // Even if the resolved owner has fallen out of the live list, keep the
+  // requested id visible instead of silently showing another session.
+  const temporarilyMissingSessions = {
+    ids: ['child', 'standard'],
+    byId: { child: byId.child, standard: byId.standard },
+    phase: 'ready',
+  }
+  const temporarilyMissingProps = {
+    ...props,
+    t: (key, values) => values?.sessionId === undefined ? key : `${key}: ${values.sessionId}`,
+    useSessions: (select) => select(temporarilyMissingSessions),
+  }
+  const temporarilyMissing = panel.component(temporarilyMissingProps)
+  const missingPicker = findNode(temporarilyMissing, (node) => node.type === 'select')
+  assert.equal(missingPicker.props.value, 'parent')
+  assert.ok(missingPicker.children.some((option) => option?.props.value === 'parent' && option.children.includes('projects.unavailableSession: parent')))
+  const missingSnapshot = findNode(temporarilyMissing, (node) => node.type?.name === 'ProjectSnapshot')
+  assert.equal(missingSnapshot.props.sessionId, 'parent')
+
+  const first = render()
+  const picker = findNode(first, (node) => node.type === 'select')
+  assert.equal(picker.props.value, 'parent')
+  assert.deepEqual(picker.children.filter(Boolean).map((option) => option.props.value), ['child', 'parent'])
+  const snapshot = findNode(first, (node) => node.type?.name === 'ProjectSnapshot')
+  assert.equal(snapshot.props.sessionId, 'parent')
+  const roles = Object.fromEntries(['developer', 'reviewer', 'general', 'search'].map((role) => [role, { model: `${role}-model`, prompt: `${role}-prompt` }]))
+  renderedStates = [{ binding: { project: { ...team, roles }, locked: true } }]
+  const text = flattenText(snapshot.type(snapshot.props))
+  assert.match(text, /Alpha · v2/)
+  for (const [role, { model, prompt }] of Object.entries(roles)) {
+    assert.ok(text.includes(`project.${role}`))
+    assert.ok(text.includes(model))
+    assert.ok(text.includes(prompt))
+  }
+  const project = { ...team, roles }
+  renderedStates = ['idle', { projects: [project], defaultProjectId: project.id, error: null }, 0, project.id]
+  const withEditor = panel.component(props)
+  const editor = findNode(withEditor, (node) => node.type?.name === 'ProjectEditor')
+  assert.equal(editor.props.project.name, 'Alpha')
+  renderedStates = []
+  const form = editor.type(editor.props)
+  assert.ok(findNode(form, (node) => node.type === 'input' && node.props.value === 'Alpha'))
+  for (const { model, prompt } of Object.values(roles)) {
+    assert.ok(findNode(form, (node) => node.type === 'input' && node.props.value === model))
+    assert.ok(findNode(form, (node) => node.type === 'textarea' && node.props.value === prompt))
+  }
+  picker.props.onChange({ target: { value: 'child' } })
+  assert.equal(findNode(render(), (node) => node.type === 'select').props.value, 'child')
+})
+
+test('team panel retries pending sessions and reports an unsuccessful refresh', async () => {
+  let retryState = 'idle'
+  let refreshCalls = 0
+  const { mod } = loadClient({ onStateChange: (initial, value) => { if (initial === 'idle') retryState = value } })
+  const slots = []
+  const sessions = { ids: [], byId: {}, phase: 'pending' }
+  mod.apply({
+    effect: (setup) => setup(),
+    sessions: {
+      list: { getSnapshot: () => sessions, subscribe: () => () => {} },
+      refresh: async () => { if (++refreshCalls === 2) sessions.phase = 'ready' },
+    },
+    sidebarRight: { mounted: { getSnapshot: () => undefined, subscribe: () => () => {} } },
+    locale: { register: () => () => {}, bind: () => (key) => key },
+    layout: { selectPanel: () => {} },
+    slots: { inject: (_name, register) => register(), register: (registration, component) => slots.push({ registration, component }) },
+  })
+  const panel = slots.find(({ registration }) => registration.name === 'main' && registration.key === '@omniagent/omni-agent/projects')
+  const props = { ...panel.registration.inject(), t: (key) => key, useSessions: (select) => select(sessions) }
+  const render = () => {
+    renderedStates = [retryState]
+    return panel.component(props)
+  }
+  const hasText = (node, key, role) => findNode(node, (entry) => entry.props?.role === role && entry.children.includes(key))
+  const retryButton = (node, key) => findNode(node, (entry) => entry.type === 'button' && entry.children.includes(key))
+  const pending = render()
+  assert.ok(hasText(pending, 'projects.loadingSessions', 'status'))
+  const refreshing = retryButton(pending, 'projects.retrySessions').props.onClick()
+  assert.equal(retryButton(render(), 'projects.retryingSessions').props.disabled, true)
+  await refreshing
+  const failed = render()
+  assert.ok(hasText(failed, 'projects.sessionsLoadError', 'alert'))
+  await retryButton(failed, 'projects.retrySessions').props.onClick()
+  assert.equal(refreshCalls, 2)
+  const ready = render()
+  assert.equal(hasText(ready, 'projects.sessionsLoadError', 'alert'), undefined)
+  assert.match(flattenText(ready), /projects.noSessions/)
+})
+
 test('a session row with a board shows a board glyph after its time', async () => {
   const { mod } = loadClient()
   const slots = []
   const dictionaries = []
   const ctx = {
     effect: (setup) => setup(),
-    sessions: { list: { getSnapshot: () => ({ byId: {} }) }, subagentAddress: () => undefined, refresh: async () => {} },
+    sessions: { list: { getSnapshot: () => ({ ids: ['session-a'], byId: { 'session-a': { id: 'session-a', projectionValues: { agentPreset: 'omniagent' } } } }), subscribe: () => () => {} }, subagentAddress: () => undefined, refresh: async () => {} },
     uiWorkspace: { openSession: () => {} },
     sidebarRight: { mounted: { getSnapshot: () => undefined, subscribe: () => () => {} }, openResource: () => {} },
     locale: {
@@ -222,6 +371,7 @@ test('the board localizes ticket rows and opens the matching child conversation'
   let refreshes = 0
   const ctx = {
     sessions: {
+      list: { getSnapshot: () => ({ ids: ['session-a'], byId: { 'session-a': { id: 'session-a', projectionValues: { agentPreset: 'omniagent' } } } }), subscribe: () => () => {} },
       subagentAddress: (id) => addresses.get(id),
       refresh: async () => { refreshes++; addresses.set('child-b', reviewerAddress) },
     },
@@ -366,7 +516,7 @@ test('the panel presents the board as cards: a meter, a phase strip and collapsi
   const dictionaries = []
   const ctx = {
     effect: (setup) => setup(),
-    sessions: { subagentAddress: () => undefined, refresh: async () => {} },
+    sessions: { list: { getSnapshot: () => ({ ids: ['session-a'], byId: { 'session-a': { id: 'session-a', projectionValues: { agentPreset: 'omniagent' } } } }), subscribe: () => () => {} }, subagentAddress: () => undefined, refresh: async () => {} },
     uiWorkspace: { openSession: () => {} },
     sidebarRight: { mounted: { getSnapshot: () => 'session-a', subscribe: () => () => {} }, openResource: () => {} },
     locale: {
@@ -432,11 +582,14 @@ test('the board docks as a rail inside the conversation page, not only as a Side
   const { mod } = loadClient()
   const slots = []
   const dictionaries = []
-  let listeners = 0
+  let preset = 'omniagent'
   const ctx = {
     effect: (setup) => setup(),
     sessions: {
-      list: { getSnapshot: () => ({ byId: {} }) },
+      list: {
+        getSnapshot: () => ({ ids: ['session-a'], byId: { 'session-a': { id: 'session-a', projectionValues: { agentPreset: preset } } } }),
+        subscribe: () => () => {},
+      },
       subagentAddress: () => undefined,
       refresh: async () => {},
     },
@@ -444,7 +597,7 @@ test('the board docks as a rail inside the conversation page, not only as a Side
     sidebarRight: {
       mounted: {
         getSnapshot: () => 'session-a',
-        subscribe: () => { listeners++; return () => {} },
+        subscribe: () => () => {},
       },
     },
     locale: {
@@ -470,7 +623,8 @@ test('the board docks as a rail inside the conversation page, not only as a Side
 
   const content = { type: 'div', props: { 'data-conversation-scroll': '' }, children: ['conversation'] }
   // The layer component is a thin binding; resolve it the way the renderer does.
-  const renderLayer = (props) => {
+  const renderLayer = (props, host = conversationHost) => {
+    renderedStates = [host]
     const element = layer.component(props)
     return element.type(element.props)
   }
@@ -480,15 +634,25 @@ test('the board docks as a rail inside the conversation page, not only as a Side
   const hero = renderLayer({ hero: true, children: content })
   assert.deepEqual(hero.children[0].children, [content], 'the blank home keeps the conversation untouched')
   assert.equal(hero.children[1], null, 'the blank home draws no rail')
-  assert.equal(listeners, 1, 'the rail follows the on-screen Session')
 
   // With a Session on screen the rail renders the board beside the content.
-  renderedStates = [{ tickets: [], human: [], release: { ready: false, merged: 0, total: 2 } }]
+  renderedStates = []
   const open = renderLayer({ hero: false, children: content })
   assert.deepEqual(open.children[0].children, [content], 'the conversation keeps its own column')
   const rail = open.children[1]
   assert.equal(rail.props['data-omniagent-rail'], 'open')
   assert.equal(rail.props.style.width, 300, 'the rail takes a fixed track, so the column narrows')
+
+  requested.length = 0
+  for (const otherPreset of ['standard', 'minimal', undefined]) {
+    preset = otherPreset
+    const hidden = renderLayer({ hero: false, children: content })
+    assert.equal(hidden.children[1], null, `no rail for ${otherPreset}`)
+  }
+  assert.deepEqual(requested, [], 'other presets never mount the polling board')
+  preset = 'omniagent'
+  const embedded = renderLayer({ hero: false, children: content }, { closest: () => ({}) })
+  assert.equal(embedded.children[1], null, 'a right-sidebar chat does not mount its own board')
 
   // The rail renders the same board body, plus its collapse control.
   const tree = railBoard(slots, t, {
@@ -505,7 +669,7 @@ test('the rail keeps off when nothing is on screen', () => {
   const dictionaries = []
   const ctx = {
     effect: (setup) => setup(),
-    sessions: { list: { getSnapshot: () => ({ byId: {} }) }, subagentAddress: () => undefined, refresh: async () => {} },
+    sessions: { list: { getSnapshot: () => ({ ids: ['session-a'], byId: { 'session-a': { id: 'session-a', projectionValues: { agentPreset: 'omniagent' } } } }), subscribe: () => () => {} }, subagentAddress: () => undefined, refresh: async () => {} },
     uiWorkspace: { openSession: () => {} },
     sidebarRight: { mounted: { getSnapshot: () => undefined, subscribe: () => () => {} } },
     locale: {
@@ -531,7 +695,7 @@ test('a ticket row paints the pipeline and offers the one manual action for its 
   const dictionaries = []
   const ctx = {
     effect: (setup) => setup(),
-    sessions: { list: { getSnapshot: () => ({ byId: {} }) }, subagentAddress: () => undefined, refresh: async () => {} },
+    sessions: { list: { getSnapshot: () => ({ ids: ['session-a'], byId: { 'session-a': { id: 'session-a', projectionValues: { agentPreset: 'omniagent' } } } }), subscribe: () => () => {} }, subagentAddress: () => undefined, refresh: async () => {} },
     uiWorkspace: { openSession: () => {} },
     sidebarRight: { mounted: { getSnapshot: () => 'session-a', subscribe: () => () => {} } },
     locale: {

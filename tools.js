@@ -411,15 +411,13 @@ export function apply(ctx) {
 
   register({
     name: 'feature_config',
-    description: 'Read this conversation’s pinned project configuration. With arguments, edit its project template for future conversations only.',
+    description: 'Read this conversation’s pinned team configuration. The repository and worktree root follow the session’s working directory; with arguments, edit the team template for future conversations only.',
     parameters: params({
       role: { type: 'string', enum: ['developer', 'reviewer', 'general', 'search'], description: 'Role to change: developer and reviewer run tickets, general and search are helpers you delegate to.' },
       provider: { type: 'string', description: 'Provider route for the role; empty inherits the lead.' },
       model: { type: 'string', description: 'Model id for the role; empty inherits the lead.' },
       reasoning_effort: { type: 'string', description: 'Reasoning effort id for the role.' },
       prompt: { type: 'string', description: 'Role prompt prefixed to every task the role receives.' },
-      repo: { type: 'string', description: 'Absolute repository the board creates worktrees from.' },
-      worktree_root: { type: 'string', description: 'Directory holding ticket worktrees.' },
       base_branch: { type: 'string', description: 'Branch the merge request targets.' },
       integration_branch: { type: 'string', description: 'Branch tickets branch from and merge into.' },
       mr_command: { type: 'string', description: 'Shell command that opens the merge request once the board is ready.' },

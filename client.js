@@ -1,5 +1,5 @@
 /**
- * OmniAgent board, project templates, and per-session project controls.
+ * OmniAgent board, agent teams, and per-session team controls.
  */
 window.__ModuleLoader__.load({
   id: '@omniagent/omni-agent',
@@ -9,6 +9,7 @@ window.__ModuleLoader__.load({
 
     const zh = {
       'panel.title': 'OmniAgent 看板',
+      'team.open': '查看当前智能体团队详情：{name}',
       'panel.refresh': '刷新',
       'panel.loading': '正在读取看板…',
       'panel.loadError': '无法加载看板', 'panel.httpError': '看板服务返回 HTTP {status}，请检查此 DSH 实例中的 OmniAgent 插件。',
@@ -67,56 +68,63 @@ window.__ModuleLoader__.load({
       'aux.title': '辅助对话（子代理）',
       'aux.open': '打开',
       'mark.title': '这个会话有看板',
-      'projects.title': 'OmniAgent 子智能体',
-      'projects.templates': '项目模板',
-      'projects.templateImpact': '编辑模板只影响之后绑定该项目的新会话；已有会话继续使用下方只读快照。',
-      'projects.new': '新建模板',
-      'projects.empty': '还没有项目模板。',
-      'projects.loading': '正在读取项目配置…',
-      'projects.loadError': '无法读取项目配置。',
-      'projects.edit': '编辑模板 · {name}',
-      'projects.save': '保存模板',
+      'projects.title': 'OmniAgent 智能体团队',
+      'projects.templates': '可用智能体团队',
+      'projects.templateImpact': '配置团队名称，以及开发、验收、通用和搜索子智能体的模型与提示词；分支决定工单从哪里拉出、合并回哪里。仓库路径和工作树根目录跟随每个会话的工作区，不在这里配置。保存只影响之后绑定该团队的会话，已有会话继续使用已保存的快照。',
+      'projects.new': '新建团队',
+      'projects.empty': '还没有智能体团队。',
+      'projects.loading': '正在读取智能体团队…',
+      'projects.loadError': '无法读取智能体团队。',
+      'projects.edit': '编辑团队 · {name}',
+      'projects.save': '保存团队',
       'projects.saving': '正在保存…',
-      'projects.saved': '已保存模板 {name} · v{version}',
+      'projects.saved': '已保存团队 {name} · v{version}',
       'projects.closeEditor': '关闭编辑',
       'projects.reloadEditor': '放弃草稿并载入最新版本',
-      'projects.latestVersion': '模板已更新至 v{version}。',
-      'projects.saveError': '保存模板失败。',
-      'projects.versionConflict': '已有更新的模板版本，当前草稿已保留。',
+      'projects.latestVersion': '团队已更新至 v{version}。',
+      'projects.saveError': '保存团队失败。',
+      'projects.versionConflict': '已有更新的团队版本，当前草稿已保留。',
       'projects.idHint': '使用 1–40 位字母、数字或连字符，以字母或数字开头。',
       'projects.default': '默认',
-      'projects.snapshot': '会话项目快照',
-      'projects.session': 'OmniAgent 会话',
+      'projects.snapshot': '所选会话智能体团队',
+      'projects.teamPicker': '查看会话',
+      'projects.backToConversation': '返回对话',
+      'projects.loadingSessions': '会话列表尚未就绪。',
+      'projects.retrySessions': '重试读取会话',
+      'projects.retryingSessions': '正在读取会话…',
+      'projects.sessionsLoadError': '会话列表刷新失败，请重试。',
       'projects.pickSession': '选择要查看的会话',
+      'projects.unavailableSession': '不可用会话：{sessionId}',
       'projects.noSessions': '没有可查看的 OmniAgent 会话。',
-      'projects.noBinding': '此会话暂无项目快照。',
+      'projects.noBinding': '此会话暂无团队配置。',
       'projects.readOnly': '只读',
       'projects.locked': '已锁定',
       'projects.draft': '发送前可更换',
-      'projects.outdated': '模板现为 v{version}，此会话使用 v{current}。',
-      'projects.heroLabel': '项目',
+      'projects.outdated': '团队现为 v{version}，此会话使用 v{current}。',
+      'projects.heroLabel': '智能体团队',
       'projects.apply': '应用',
       'projects.applying': '正在应用…',
-      'projects.applyHint': '下拉选择仅作为待应用项，不会自动切换。发送前请点击「应用」；首条消息只会锁定已应用项目。',
-      'projects.pendingProject': '待应用：{name}。点击「应用」后，此会话将使用该项目。未应用时首条消息仍会锁定当前项目。',
-      'projects.lockedStatus': '已锁定：本会话使用 {name} · v{version}。模板更新不会改变此会话。',
+      'projects.applyHint': '下拉选择仅作为待应用项，不会自动切换。发送前请点击「应用」；首条消息只会锁定已应用的团队。',
+      'projects.pendingProject': '待应用：{name}。点击「应用」后，此会话将使用该团队。未应用时首条消息仍会锁定当前团队。',
+      'projects.lockedStatus': '已锁定：本会话使用 {name} · v{version}。团队更新不会改变此会话。',
       'projects.retry': '重试',
-      'projects.openPanel': '打开 OmniAgent 项目模板与会话快照',
-      'projects.applied': '当前项目 {name} · v{version}',
-      'projects.applyError': '应用项目失败。',
-      'projects.lockConflict': '会话已锁定，无法更换项目。',
-      'projects.unknownProject': '该项目已不可用。',
-      'projects.unknownSession': '此会话当前无法设置项目。',
+      'projects.applied': '当前团队 {name} · v{version}',
+      'projects.applyError': '应用团队失败。',
+      'projects.lockConflict': '会话已锁定，无法更换团队。',
+      'projects.unknownProject': '该团队已不可用。',
+      'projects.unknownSession': '此会话当前无法设置团队。',
       'projects.unset': '未设置',
-      'projects.repoWarning': '尚未设置仓库路径；配置仓库前无法派发开发或验收任务。',
-      'project.id': '项目 ID',
-      'project.name': '名称',
-      'project.repo': '仓库路径',
+      'projects.repoWarning': '此会话的工作区不是 git 仓库，无法推导仓库路径；请在 git 仓库内打开对话。',
+      'project.id': '团队 ID',
+      'project.name': '团队名称',
+      'project.repo': '仓库路径（跟随会话工作区）',
       'project.baseBranch': '基准分支',
       'project.integrationBranch': '集成分支',
-      'project.worktreeRoot': '工作树根目录',
+      'project.worktreeRoot': '工作树根目录（仓库内 .omniagent）',
       'project.developer': '开发子智能体',
       'project.reviewer': '验收子智能体',
+      'project.general': '通用子智能体',
+      'project.search': '搜索子智能体',
       'project.provider': '模型提供方',
       'project.model': '模型',
       'project.reasoningEffort': '推理强度',
@@ -124,6 +132,7 @@ window.__ModuleLoader__.load({
     }
     const en = {
       'panel.title': 'OmniAgent board',
+      'team.open': 'View current agent team details: {name}',
       'panel.refresh': 'Refresh',
       'panel.loading': 'Reading the board…',
       'panel.loadError': 'Could not load the board',
@@ -180,56 +189,63 @@ window.__ModuleLoader__.load({
       'aux.title': 'Auxiliary chats',
       'aux.open': 'Open',
       'mark.title': 'This conversation has a board',
-      'projects.title': 'OmniAgent subagents',
-      'projects.templates': 'Project templates',
-      'projects.templateImpact': 'Template edits only apply to future sessions that bind this project; existing sessions keep the read-only snapshot below.',
-      'projects.new': 'New template',
-      'projects.empty': 'No project templates yet.',
-      'projects.loading': 'Loading project configuration…',
-      'projects.loadError': 'Could not load project configuration.',
-      'projects.edit': 'Edit template · {name}',
-      'projects.save': 'Save template',
+      'projects.title': 'OmniAgent agent teams',
+      'projects.templates': 'Available agent teams',
+      'projects.templateImpact': 'Configure the team name and models and prompts for developer, reviewer, general, and search subagents; branches decide where tickets branch from and merge back. The repository and worktree root follow each session’s working directory and are not configured here. Saves affect future sessions bound to this team; existing sessions keep their snapshots.',
+      'projects.new': 'New team',
+      'projects.empty': 'No agent teams yet.',
+      'projects.loading': 'Loading agent teams…',
+      'projects.loadError': 'Could not load agent teams.',
+      'projects.edit': 'Edit team · {name}',
+      'projects.save': 'Save team',
       'projects.saving': 'Saving…',
-      'projects.saved': 'Saved template {name} · v{version}',
+      'projects.saved': 'Saved team {name} · v{version}',
       'projects.closeEditor': 'Close editor',
       'projects.reloadEditor': 'Discard draft and load latest version',
-      'projects.latestVersion': 'The template has been updated to v{version}.',
-      'projects.saveError': 'Could not save the template.',
+      'projects.latestVersion': 'The team has been updated to v{version}.',
+      'projects.saveError': 'Could not save the team.',
       'projects.versionConflict': 'A newer version exists. Your draft is still here.',
       'projects.idHint': 'Use 1–40 letters, digits, or hyphens. Start with a letter or digit.',
       'projects.default': 'Default',
-      'projects.snapshot': 'Session project snapshot',
-      'projects.session': 'OmniAgent session',
+      'projects.snapshot': 'Selected session agent team',
+      'projects.teamPicker': 'Session',
+      'projects.backToConversation': 'Return to conversation',
+      'projects.loadingSessions': 'Session list is not ready.',
+      'projects.retrySessions': 'Retry loading sessions',
+      'projects.retryingSessions': 'Loading sessions…',
+      'projects.sessionsLoadError': 'Could not refresh the session list. Please retry.',
       'projects.pickSession': 'Choose a session to inspect',
+      'projects.unavailableSession': 'Unavailable session: {sessionId}',
       'projects.noSessions': 'There are no OmniAgent sessions to inspect.',
-      'projects.noBinding': 'This session has no project snapshot yet.',
+      'projects.noBinding': 'This session has no team configuration yet.',
       'projects.readOnly': 'Read only',
       'projects.locked': 'Locked',
       'projects.draft': 'Changeable before sending',
-      'projects.outdated': 'The template is now v{version}. This session uses v{current}.',
-      'projects.heroLabel': 'Project',
+      'projects.outdated': 'The team is now v{version}. This session uses v{current}.',
+      'projects.heroLabel': 'Agent team',
       'projects.apply': 'Apply',
       'projects.applying': 'Applying…',
-      'projects.applyHint': 'The dropdown only stages a project; it does not switch the binding. Select Apply before sending. The first message locks the applied project.',
-      'projects.pendingProject': '{name} is pending. Select Apply to use it in this session. Without applying, the first message still locks the current project.',
-      'projects.lockedStatus': 'Locked: this session uses {name} · v{version}. Template edits do not change this session.',
+      'projects.applyHint': 'The dropdown only stages a team; it does not switch the binding. Select Apply before sending. The first message locks the applied team.',
+      'projects.pendingProject': '{name} is pending. Select Apply to use it in this session. Without applying, the first message still locks the current team.',
+      'projects.lockedStatus': 'Locked: this session uses {name} · v{version}. Team edits do not change this session.',
       'projects.retry': 'Retry',
-      'projects.openPanel': 'Open OmniAgent project templates and session snapshots',
-      'projects.applied': 'Current project {name} · v{version}',
-      'projects.applyError': 'Could not apply the project.',
-      'projects.lockConflict': 'The session is locked. Its project is fixed.',
-      'projects.unknownProject': 'This project is no longer available.',
-      'projects.unknownSession': 'Project selection is currently unavailable for this session.',
+      'projects.applied': 'Current team {name} · v{version}',
+      'projects.applyError': 'Could not apply the team.',
+      'projects.lockConflict': 'The session is locked. Its team is fixed.',
+      'projects.unknownProject': 'This team is no longer available.',
+      'projects.unknownSession': 'Team selection is currently unavailable for this session.',
       'projects.unset': 'Unset',
-      'projects.repoWarning': 'No repository path is configured. Developer and review tasks cannot be dispatched until one is set.',
-      'project.id': 'Project ID',
-      'project.name': 'Name',
-      'project.repo': 'Repository path',
+      'projects.repoWarning': 'This session’s working directory is not a git repository, so the repository path cannot be derived. Open the conversation inside a git repository.',
+      'project.id': 'Team ID',
+      'project.name': 'Team name',
+      'project.repo': 'Repository path (from session workspace)',
       'project.baseBranch': 'Base branch',
       'project.integrationBranch': 'Integration branch',
-      'project.worktreeRoot': 'Worktree root',
+      'project.worktreeRoot': 'Worktree root (.omniagent in the repository)',
       'project.developer': 'Developer subagent',
       'project.reviewer': 'Reviewer subagent',
+      'project.general': 'General-purpose subagent',
+      'project.search': 'Search subagent',
       'project.provider': 'Model provider',
       'project.model': 'Model',
       'project.reasoningEffort': 'Reasoning effort',
@@ -708,7 +724,7 @@ window.__ModuleLoader__.load({
       ? `${API}/board`
       : `${API}/board?session=${encodeURIComponent(sessionId)}`
 
-    function Board({ t, sessionId, openAgent = () => {}, continueTicket = async () => {}, mergeTicket = async () => {}, openAuxiliary = async () => {}, openAuxiliaryRow = () => {}, onCollapse = null }) {
+    function Board({ t, sessionId, openAgent = () => {}, openTeam = () => {}, continueTicket = async () => {}, mergeTicket = async () => {}, openAuxiliary = async () => {}, openAuxiliaryRow = () => {}, onCollapse = null }) {
       const [state, setState] = React.useState({ loading: true })
       const [error, setError] = React.useState(null)
       const load = React.useCallback(async () => {
@@ -781,6 +797,18 @@ window.__ModuleLoader__.load({
               style: { ...ghost, padding: '1px 5px', fontSize: 12 },
               onClick: load,
             }, '⟳')),
+          state.team?.name ? h('button', {
+            type: 'button', 'data-open-team': state.team.id,
+            title: t('team.open', { name: state.team.name }),
+            'aria-label': t('team.open', { name: state.team.name }),
+            onClick: () => openTeam(state.sessionId ?? sessionId),
+            style: {
+              ...button, alignSelf: 'flex-start', maxWidth: '100%', display: 'inline-flex', alignItems: 'center', gap: 6,
+              color: css.link, background: css.layer1, overflowWrap: 'anywhere', textAlign: 'left',
+            },
+          }, h('span', { style: { ...muted, fontSize: 10 } }, t('projects.heroLabel')),
+          h('strong', { style: { minWidth: 0, overflowWrap: 'anywhere' } }, state.team.name),
+          h('span', { 'aria-hidden': true }, '↗')) : null,
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 10.5, color: css.subtle } },
             h('span', null, `${t('panel.mergedCount')} ${ready ? `${merged}/${total}` : '—'}`),
             canPrepareMr ? h('span', { style: badge(TONE.merged) }, t('panel.readyForMr')) : null),
@@ -910,15 +938,25 @@ window.__ModuleLoader__.load({
       ...rows)
     }
 
+    // Keep the original panel id so existing sidebar pins remain valid.
     const PROJECT_PANEL_ID = '@omniagent/omni-agent/projects'
     const PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/i
+    // A team template carries policy only. The repository and its worktree root
+    // are derived from the Session that binds the team; the snapshot shows the
+    // values that session actually received.
     const PROJECT_FIELDS = [
       ['name', 'project.name'],
+      ['baseBranch', 'project.baseBranch'],
+      ['integrationBranch', 'project.integrationBranch'],
+    ]
+    const SNAPSHOT_FIELDS = [
+      ['id', 'project.id'],
       ['repo', 'project.repo'],
       ['baseBranch', 'project.baseBranch'],
       ['integrationBranch', 'project.integrationBranch'],
       ['worktreeRoot', 'project.worktreeRoot'],
     ]
+    const TEAM_ROLES = ['developer', 'reviewer', 'general', 'search']
     const ROLE_FIELDS = [
       ['provider', 'project.provider'],
       ['model', 'project.model'],
@@ -933,7 +971,7 @@ window.__ModuleLoader__.load({
     }
     const panelStyle = {
       display: 'flex', flexDirection: 'column', gap: 12, height: '100%', minHeight: 0,
-      overflow: 'auto', padding: '20px 24px 32px', fontSize: 13, color: 'inherit',
+      overflow: 'auto', padding: '0 24px 32px', fontSize: 13, color: 'inherit',
     }
     const cardStyle = {
       border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))',
@@ -981,22 +1019,22 @@ window.__ModuleLoader__.load({
     }
     function emptyProjectDraft() {
       return {
-        id: '', name: '', repo: '', baseBranch: 'develop', integrationBranch: 'develop', worktreeRoot: '', version: 0,
+        id: '', name: '', baseBranch: 'develop', integrationBranch: 'develop', version: 0,
         roles: {
-          developer: { provider: '', model: '', reasoningEffort: '', prompt: 'Implement the assigned ticket in its worktree, run relevant tests, then submit a concise summary and test evidence.' },
-          reviewer: { provider: '', model: '', reasoningEffort: '', prompt: 'Review the assigned ticket against every acceptance criterion. Do not edit files; report concrete evidence for each finding.' },
+          developer: { provider: '', model: '', reasoningEffort: '', prompt: 'You are the implementation agent for one ticket. Work only inside your assigned worktree. Implement exactly the acceptance criteria of the ticket, run the tests you can run, then call feature_submit with a short summary and the self-test you executed. Do not touch files outside the ticket scope.' },
+          reviewer: { provider: '', model: '', reasoningEffort: '', prompt: 'You are the acceptance agent for one ticket. Read the ticket with feature_get, inspect the branch diff in the worktree, and judge every acceptance criterion. Pass only when all of them hold; otherwise call feature_reject with the failed criterion ids and concrete evidence. You never edit code and never accept your own work.' },
+          general: { provider: '', model: '', reasoningEffort: '', prompt: 'You are a general-purpose helper for the lead agent. Take exactly the task you were given: read the code you need, make the change or answer the question, then reply with a short result — what you found or changed, the file paths and commands that prove it, and what the lead should do next. Do not open or move tickets unless the task says so.' },
+          search: { provider: '', model: '', reasoningEffort: '', prompt: 'You are the research agent for the lead. Search the web and the repository, then reply with a compact report: the answer first, then the evidence (URLs, file paths, commands and the lines that matter). Quote only what is needed; never paste whole pages or files, because the lead pays for every token.' },
         },
       }
     }
     const copyProjectDraft = (project) => ({
       id: project.id,
       name: project.name ?? '',
-      repo: project.repo ?? '',
       baseBranch: project.baseBranch ?? '',
       integrationBranch: project.integrationBranch ?? '',
-      worktreeRoot: project.worktreeRoot ?? '',
       version: Number.isSafeInteger(project.version) ? project.version : 0,
-      roles: Object.fromEntries(['developer', 'reviewer'].map((role) => [role, {
+      roles: Object.fromEntries(TEAM_ROLES.map((role) => [role, {
         provider: project.roles?.[role]?.provider ?? '',
         model: project.roles?.[role]?.model ?? '',
         reasoningEffort: project.roles?.[role]?.reasoningEffort ?? '',
@@ -1072,7 +1110,7 @@ window.__ModuleLoader__.load({
       },
       h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
         h('strong', { style: { flex: 1 } }, t(isNew ? 'projects.new' : 'projects.edit', { name: project?.name ?? '' })),
-        !isNew && h('span', { style: chip('var(--dsw-alias-label-tertiary, #64748b)') }, `v${draft.version}`),
+        !isNew && h('span', { style: badge('var(--dsw-alias-label-tertiary, #64748b)') }, `v${draft.version}`),
         newerVersion && h('button', {
           type: 'button', style: button, onClick: () => { setDraft(copyProjectDraft(project)); setError(null) },
         }, t('projects.reloadEditor')),
@@ -1087,7 +1125,7 @@ window.__ModuleLoader__.load({
       h('div', { id: `${PROJECT_PANEL_ID}-id-hint`, style: { ...muted, fontSize: 11, marginTop: -6 } }, t('projects.idHint')),
       h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
         ...PROJECT_FIELDS.map(([key, label]) => textControl(key, t(label)))),
-      ...['developer', 'reviewer'].map((role) => h('fieldset', {
+      ...TEAM_ROLES.map((role) => h('fieldset', {
         key: role, style: { ...cardStyle, margin: 0, minWidth: 0 },
       },
       h('legend', { style: { padding: '0 4px', fontSize: 12, fontWeight: 600 } }, t(`project.${role}`)),
@@ -1103,16 +1141,31 @@ window.__ModuleLoader__.load({
         }, t(saving ? 'projects.saving' : 'projects.save'))))
     }
 
-    function ProjectPanel({ t, useSessions }) {
+    function ProjectPanel({ t, useSessions, teamSelection, onBack, onRetrySessions }) {
+      const selection = React.useSyncExternalStore(teamSelection.subscribe, teamSelection.getSnapshot, teamSelection.getSnapshot)
       const sessionState = useSessions((state) => state)
+      const [sessionRetry, setSessionRetry] = React.useState('idle')
+      const retrySessions = async () => {
+        setSessionRetry('retrying')
+        let ready = false
+        try {
+          ready = await onRetrySessions()
+        } catch {
+          // A failed refresh remains retryable.
+        }
+        setSessionRetry(ready ? 'idle' : 'failed')
+      }
       const eligibleSessions = (sessionState.ids ?? []).map((id) => sessionState.byId[id]).filter((session) =>
         session?.projectionValues?.agentPreset === 'omniagent')
-      const [chosenSession, setChosenSession] = React.useState('')
-      const selectedSessionId = eligibleSessions.some((session) => session.id === chosenSession)
-        ? chosenSession
-        : eligibleSessions[0]?.id
-      const selectedSummary = selectedSessionId === undefined ? undefined : sessionState.byId[selectedSessionId]
-      const [catalog, refresh, setCatalog] = useProjectCatalog(undefined)
+      // An explicit selection wins; otherwise inspect the conversation the user
+      // last had open, then fall back to the first OmniAgent Session in the list.
+      const activeSession = eligibleSessions.find((session) => session.id === selection?.activeSessionId)
+      const selectedSessionId = selection?.explicit === true
+        ? selection.sessionId
+        : (activeSession?.id ?? eligibleSessions[0]?.id)
+      const requestedSessionId = selection?.explicit === true ? selection.sessionId : undefined
+      const selectedSession = eligibleSessions.find((session) => session.id === selectedSessionId)
+      const [catalog, refresh, setCatalog] = useProjectCatalog()
       const [editorProject, setEditorProject] = React.useState(undefined)
       const [notice, setNotice] = React.useState(null)
       const projects = catalog.projects ?? []
@@ -1128,24 +1181,45 @@ window.__ModuleLoader__.load({
         setEditorProject(project.id)
         refresh()
       }
-      return h('div', { style: panelStyle, 'data-omniagent-project-panel': '' },
-        h('header', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 } },
-          h('div', { style: { minWidth: 180, flex: 1 } },
-            h('strong', { style: { display: 'block', fontSize: 17 } }, t('projects.title')),
-            h('span', { style: { ...muted, display: 'block' } }, t('projects.templates')),
-            h('span', { style: { ...muted, display: 'block', maxWidth: 560 } }, t('projects.templateImpact'))),
-          eligibleSessions.length === 0
-            ? h('span', { style: muted }, t('projects.noSessions'))
-            : h('label', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-              h('span', { style: muted }, t('projects.pickSession')),
-              h('select', {
-                value: selectedSessionId ?? '', onChange: (event) => { setChosenSession(event.target.value); setNotice(null) },
-                style: { ...fieldStyle, width: 'auto', minWidth: 180, maxWidth: 340 },
-                'aria-label': t('projects.pickSession'),
-              }, ...eligibleSessions.map((session) => h('option', { key: session.id, value: session.id }, session.displayTitle || session.id)))),
+      return h('div', { style: panelStyle, 'data-omniagent-team-panel': '' },
+        h('header', { style: {
+          position: 'sticky', top: 0, zIndex: 2, display: 'flex', flexDirection: 'column',
+          alignItems: 'stretch', gap: 10, margin: '0 -24px', padding: '12px 24px',
+          background: 'var(--dsw-alias-bg-base, #ffffff)',
+          borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))',
+        } },
           h('button', {
-            type: 'button', style: primary, onClick: () => { setEditorProject(null); setNotice(null) },
-          }, t('projects.new'))),
+            type: 'button', 'data-return-conversation': '', style: { ...button, alignSelf: 'flex-start' },
+            onClick: onBack,
+          }, `← ${t('projects.backToConversation')}`),
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 } },
+            h('div', { style: { minWidth: 180, flex: 1 } },
+              h('strong', { style: { display: 'block', fontSize: 17 } }, t('projects.title')),
+              h('span', { style: { ...muted, display: 'block' } }, t('projects.templates')),
+              h('span', { style: { ...muted, display: 'block', maxWidth: 560 } }, t('projects.templateImpact'))),
+            sessionState.phase !== 'ready' && eligibleSessions.length === 0 &&
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                h('span', { role: sessionRetry === 'failed' ? 'alert' : 'status', style: muted },
+                  t(sessionRetry === 'failed' ? 'projects.sessionsLoadError' : 'projects.loadingSessions')),
+                h('button', { type: 'button', style: button, disabled: sessionRetry === 'retrying', onClick: retrySessions },
+                  t(sessionRetry === 'retrying' ? 'projects.retryingSessions' : 'projects.retrySessions'))),
+            eligibleSessions.length === 0 && requestedSessionId === undefined
+              ? sessionState.phase === 'ready' && h('span', { style: muted }, t('projects.noSessions'))
+              : h('label', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                h('span', { style: muted }, t('projects.teamPicker')),
+                h('select', {
+                  value: selectedSessionId ?? '', onChange: (event) => { teamSelection.select(event.target.value); setNotice(null) },
+                  style: { ...fieldStyle, width: 'auto', minWidth: 'min(180px, 100%)', maxWidth: 'min(340px, 100%)' },
+                  'aria-label': t('projects.pickSession'),
+                },
+                requestedSessionId !== undefined && selectedSession === undefined
+                  ? h('option', { value: requestedSessionId }, t('projects.unavailableSession', { sessionId: requestedSessionId }))
+                  : null,
+                ...eligibleSessions.map((session) => h('option', { key: session.id, value: session.id }, session.displayTitle || session.title || session.id)))),
+            h('button', {
+              type: 'button', style: primary, onClick: () => { setEditorProject(null); setNotice(null) },
+            }, t('projects.new'))),
+        ),
         notice === null ? null : h('div', { role: 'status', style: { color: 'var(--dsw-alias-state-success-primary, #15803d)' } }, notice),
         catalog.loading ? h('div', { role: 'status', style: muted }, t('projects.loading')) : null,
         catalog.error === null ? null : h('div', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary, #b91c1c)', display: 'flex', alignItems: 'center', gap: 8 } },
@@ -1154,17 +1228,20 @@ window.__ModuleLoader__.load({
         projects.length === 0 && !catalog.loading && catalog.error === null
           ? h('div', { style: { ...muted, ...cardStyle } }, t('projects.empty'))
           : null,
+        selectedSessionId === undefined ? null : h(ProjectSnapshot, {
+          key: selectedSessionId, sessionId: selectedSessionId, blank: selectedSession?.blank, templates: projects, t,
+        }),
         projects.length === 0 ? null : h('section', { 'aria-label': t('projects.templates'), style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 8 } },
           ...projects.map((project) => h('div', {
             key: project.id, style: { ...cardStyle, display: 'flex', flexDirection: 'column', gap: 5 },
           },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
             h('strong', { style: { flex: 1, overflowWrap: 'anywhere' } }, project.name),
-            h('span', { style: chip('var(--dsw-alias-label-tertiary, #64748b)'), 'aria-label': `v${project.version}` }, `v${project.version}`),
-            project.id === catalog.defaultProjectId ? h('span', { style: chip('var(--dsw-alias-state-business-primary, #2563eb)') }, t('projects.default')) : null),
+            h('span', { style: badge('var(--dsw-alias-label-tertiary, #64748b)'), 'aria-label': `v${project.version}` }, `v${project.version}`),
+            project.id === catalog.defaultProjectId ? h('span', { style: badge('var(--dsw-alias-state-business-primary, #2563eb)') }, t('projects.default')) : null),
           h('code', { style: { ...muted, fontSize: 11 } }, project.id),
-          h('div', { style: { ...muted, overflowWrap: 'anywhere' } }, project.repo || t('projects.unset')),
-          !project.repo && h('div', { role: 'note', style: { color: 'var(--dsw-alias-state-warning-primary, #b45309)', fontSize: 11 } }, t('projects.repoWarning')),
+          h('div', { style: { ...muted, overflowWrap: 'anywhere' } },
+            `${project.baseBranch || t('projects.unset')} → ${project.integrationBranch || t('projects.unset')}`),
           h('button', {
             type: 'button', style: { ...button, alignSelf: 'flex-start' },
             onClick: () => { setEditorProject(project.id); setNotice(null) },
@@ -1173,9 +1250,6 @@ window.__ModuleLoader__.load({
           key: editorProject ?? 'new', project: selectedProject ?? null, t,
           onClose: () => setEditorProject(undefined), onSaved, onConflict: refresh,
         }),
-        selectedSessionId === undefined
-          ? h('section', { style: cardStyle }, h('h2', { style: { marginTop: 0, fontSize: 14 } }, t('projects.snapshot')), t('projects.noSessions'))
-          : h(ProjectSnapshot, { key: selectedSessionId, sessionId: selectedSessionId, blank: selectedSummary?.blank, templates: projects, t }),
       )
     }
 
@@ -1191,8 +1265,8 @@ window.__ModuleLoader__.load({
       return h('section', { style: { ...cardStyle, display: 'flex', flexDirection: 'column', gap: 8 }, 'aria-labelledby': `${PROJECT_PANEL_ID}-snapshot-title` },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
             h('strong', { id: `${PROJECT_PANEL_ID}-snapshot-title`, style: { flex: 1 } }, t('projects.snapshot')),
-            h('span', { style: chip('var(--dsw-alias-label-tertiary, #64748b)') }, t('projects.readOnly')),
-            catalog.binding?.locked ? h('span', { style: chip('var(--dsw-alias-state-business-primary, #2563eb)') }, t('projects.locked')) : null),
+            h('span', { style: badge('var(--dsw-alias-label-tertiary, #64748b)') }, t('projects.readOnly')),
+            catalog.binding?.locked ? h('span', { style: badge('var(--dsw-alias-state-business-primary, #2563eb)') }, t('projects.locked')) : null),
           sessionId === undefined && h('div', { style: muted }, t('projects.noBinding')),
           sessionId !== undefined && catalog.loading && !project && h('div', { role: 'status', style: muted }, t('projects.loading')),
           sessionId !== undefined && catalog.error && h('div', { role: 'alert' },
@@ -1203,9 +1277,9 @@ window.__ModuleLoader__.load({
             h('strong', null, `${project.name} · v${project.version}`),
             templateVersion > project.version && h('div', { role: 'status', style: muted },
               t('projects.outdated', { version: templateVersion, current: project.version })),
-            rows([['id', 'project.id'], ...PROJECT_FIELDS.filter(([key]) => key !== 'name')], project),
+            rows(SNAPSHOT_FIELDS, project),
             !project.repo && h('div', { role: 'note', style: { color: 'var(--dsw-alias-state-warning-primary, #b45309)' } }, t('projects.repoWarning')),
-            ...['developer', 'reviewer'].map((role) => h('details', { key: role },
+            ...TEAM_ROLES.map((role) => h('details', { key: role },
               h('summary', null, t(`project.${role}`)),
               rows(ROLE_FIELDS, project.roles?.[role])))),
       )
@@ -1353,13 +1427,11 @@ window.__ModuleLoader__.load({
      * content inside the middle column. It stays off in the blank home, without
      * a Session, and in containers too narrow to hold both.
      */
-    function RailFrame({ hero, children, t, readSession, subscribeSession, actions }) {
-      const [sessionId, setSessionId] = React.useState(readSession)
+    function RailFrame({ hero, children, t, readOmniSession, subscribeConversation, actions }) {
+      const sessionId = React.useSyncExternalStore(subscribeConversation, readOmniSession, readOmniSession)
       const [host, setHost] = React.useState(null)
       const [wide, setWide] = React.useState(true)
       const [collapsed, setCollapsed] = React.useState(readRailCollapsed)
-
-      React.useEffect(() => subscribeSession(() => setSessionId(readSession())), [readSession, subscribeSession])
 
       React.useEffect(() => {
         if (host === null || typeof ResizeObserver !== 'function') return undefined
@@ -1370,7 +1442,10 @@ window.__ModuleLoader__.load({
         return () => observer.disconnect()
       }, [host])
 
-      const show = hero !== true && sessionId !== undefined && sessionId !== null && wide
+      // The frame slot wraps embedded conversations too. Exclude the right-pane
+      // subagent chat, then fail closed unless this screen's Session is OmniAgent.
+      const show = hero !== true && sessionId !== undefined && host !== null
+        && host.closest('[data-sidebar-chat]') === null && wide
       const railStyle = {
         flex: 'none',
         width: collapsed ? RAIL_COLLAPSED : RAIL_WIDTH,
@@ -1404,9 +1479,11 @@ window.__ModuleLoader__.load({
           }, `${t('rail.expand')} ◂`)
           : h('div', { style: { flex: 1, minHeight: 0 } },
             h(Board, {
+              key: sessionId,
               t,
               sessionId,
               openAgent: actions.openAgent,
+              openTeam: actions.openTeam,
               continueTicket: (ticketId) => actions.continueTicket(ticketId, sessionId),
               mergeTicket: (ticketId) => actions.mergeTicket(ticketId, sessionId),
               openAuxiliary: () => actions.openAuxiliary(sessionId),
@@ -1484,7 +1561,7 @@ window.__ModuleLoader__.load({
     h('rect', { x: 16, y: 4, width: 5, height: 13, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.6 }))
 
     return {
-      inject: ['locale', 'remote', 'sessions', 'uiWorkspace', 'slots', 'sidebarRight'],
+      inject: ['locale', 'remote', 'sessions', 'uiWorkspace', 'slots', 'sidebarRight', 'layout'],
       apply(ctx) {
         const openAgent = async (sessionId) => {
           let address = ctx.sessions.subagentAddress(sessionId)
@@ -1496,6 +1573,57 @@ window.__ModuleLoader__.load({
         }
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'omniagent: board dictionaries')
         const t = ctx.locale.bind(NS)
+        let selection = { explicit: false, sessionId: undefined, activeSessionId: undefined }
+        const teamListeners = new Set()
+        const teamSelection = {
+          getSnapshot: () => selection,
+          subscribe: (listener) => {
+            teamListeners.add(listener)
+            return () => teamListeners.delete(listener)
+          },
+          select: (sessionId) => {
+            if (selection.explicit === true && selection.sessionId === sessionId) return
+            selection = { ...selection, explicit: true, sessionId }
+            for (const listener of teamListeners) listener()
+          },
+          clear: () => {
+            if (selection.explicit !== true && selection.sessionId === undefined) return
+            selection = { ...selection, explicit: false, sessionId: undefined }
+            for (const listener of teamListeners) listener()
+          },
+          setActive: (sessionId) => {
+            // The main-panel slot clears sidebarRight.mounted while a panel is
+            // open. Keep the last conversation instead of losing the default.
+            if (sessionId === undefined) return
+            const session = ctx.sessions.list.getSnapshot().byId[sessionId]
+            const nextSessionId = session?.projectionValues?.agentPreset === 'omniagent' ? sessionId : undefined
+            if (selection.activeSessionId === nextSessionId) return
+            selection = { ...selection, activeSessionId: nextSessionId }
+            for (const listener of teamListeners) listener()
+          },
+        }
+        ctx.effect(() => {
+          const sync = () => teamSelection.setActive(ctx.sidebarRight.mounted.getSnapshot())
+          sync()
+          const unsubscribeMount = ctx.sidebarRight.mounted.subscribe(sync)
+          const unsubscribeSessions = ctx.sessions.list.subscribe(sync)
+          return () => { unsubscribeMount(); unsubscribeSessions() }
+        }, 'omniagent: selected team session')
+        const panelInfo = ctx.layout?.panelInfo
+        if (panelInfo !== undefined) {
+          ctx.effect(() => {
+            let inTeamPanel = panelInfo.getSnapshot().activePanelId === PROJECT_PANEL_ID
+            return panelInfo.subscribe(() => {
+              const next = panelInfo.getSnapshot().activePanelId === PROJECT_PANEL_ID
+              if (inTeamPanel && !next) teamSelection.clear()
+              inTeamPanel = next
+            })
+          }, 'omniagent: team selection follows panel navigation')
+        }
+        const openTeam = (sessionId) => {
+          teamSelection.select(sessionId)
+          ctx.layout.selectPanel(PROJECT_PANEL_ID)
+        }
         const copyAuxiliary = async (sessionId) => {
           if (typeof sessionId !== 'string') return
           // The Host copies the live conversation into a plain session and sends
@@ -1552,6 +1680,15 @@ window.__ModuleLoader__.load({
           name: 'main',
           key: PROJECT_PANEL_ID,
           locale: NS,
+          inject: () => ({
+            teamSelection,
+            onBack: () => { teamSelection.clear(); ctx.layout.selectPanel(null) },
+            onRetrySessions: async () => {
+              await ctx.sessions.refresh()
+              // A best-effort refresh can resolve while the list is still pending.
+              return ctx.sessions.list.getSnapshot().phase === 'ready'
+            },
+          }),
         }, ProjectPanel))
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
@@ -1571,10 +1708,19 @@ window.__ModuleLoader__.load({
         // receives no Session prop, so it asks the right Sidebar which Session is
         // on screen.
         const railProps = {
-          readSession: () => ctx.sidebarRight.mounted.getSnapshot(),
-          subscribeSession: (listener) => ctx.sidebarRight.mounted.subscribe(listener),
+          readOmniSession: () => {
+            const sessionId = ctx.sidebarRight.mounted.getSnapshot()
+            const preset = ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.agentPreset
+            return preset === 'omniagent' ? sessionId : undefined
+          },
+          subscribeConversation: (listener) => {
+            const unsubscribeMount = ctx.sidebarRight.mounted.subscribe(listener)
+            const unsubscribeSessions = ctx.sessions.list.subscribe(listener)
+            return () => { unsubscribeMount(); unsubscribeSessions() }
+          },
           actions: {
             openAgent,
+            openTeam,
             continueTicket,
             mergeTicket,
             openAuxiliary: copyAuxiliary,

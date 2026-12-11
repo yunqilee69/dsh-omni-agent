@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -38,8 +38,8 @@ function liveSession(agent) {
 }
 
 /** One stored Session as the panel and the preset wiring see it. */
-function mockSession(id, preset = 'omniagent') {
-  return { id, header: { agentPreset: preset }, ownEvents: () => [] }
+function mockSession(id, preset = 'omniagent', workspace) {
+  return { id, workspace, header: { agentPreset: preset }, ownEvents: () => [] }
 }
 
 /** A context stub that records tool registrations, deliveries, and the panel route. */
@@ -64,6 +64,7 @@ function fakeCtx(options = {}) {
   }
   services.set('sessions', sessionsService)
   services.set('agentPresets', options.agentPresets)
+  services.set('workingDirectory', { get: (session) => options.workingDirectory?.(session) ?? session?.workspace })
   if (options.workspaceRegistry !== undefined) services.set('workspaceRegistry', options.workspaceRegistry)
   const agents = {
     get: options.agents ?? ((id) => leads.get(id)),
@@ -113,8 +114,8 @@ function fakeCtx(options = {}) {
   return {
     ctx, tools, deliveries, routes, spawned, call,
     sessions: { created, flushed, get: sessionsService.get, list: sessionsService.list },
-    addSession(id, preset) {
-      const session = mockSession(id, preset)
+    addSession(id, preset, workspace) {
+      const session = mockSession(id, preset, workspace)
       const agent = { id, name: id, root: true }
       sessions.set(id, session)
       leads.set(id, agent)
@@ -670,6 +671,7 @@ test('opening a subagent conversation still serves the board that holds its tick
     const developerView = read()
     await handler({ method: 'GET', url: `/omniagent/api/board?session=${developerSession}`, socket: { remoteAddress: '127.0.0.1' } }, developerView.res)
     assert.deepEqual(developerView.body().tickets.map((entry) => entry.id), [ticket.id], 'a subagent sees its ticket')
+    assert.deepEqual(developerView.body().team, { id: 'default', name: '默认项目', version: 1 }, 'the child sees the team used by its owning board')
     assert.equal(developerView.body().sessionId, LEAD.id, 'the payload names the board it resolved to')
     assert.equal(developerView.body().requestedSessionId, developerSession)
 
@@ -677,6 +679,7 @@ test('opening a subagent conversation still serves the board that holds its tick
     const stranger = read()
     await handler({ method: 'GET', url: '/omniagent/api/board?session=nobody', socket: { remoteAddress: '127.0.0.1' } }, stranger.res)
     assert.deepEqual(stranger.body().tickets, [])
+    assert.equal(stranger.body().team, null, 'an unbound session does not inherit a misleading default team label')
   } finally {
     harness.dispose()
   }
@@ -755,5 +758,58 @@ test('feature_delegate hands a task to a helper without touching the board', asy
     )
   } finally {
     harness.dispose()
+  }
+})
+
+test('a conversation opened in a repository derives its repo, worktree root, and ignore rule', async () => {
+  const { root, repo } = makeRepo()
+  const harness = fakeCtx()
+  applyBoard(harness.ctx, {
+    baseBranch: 'main',
+    integrationBranch: 'develop',
+    boardFile: join(root, 'board.json'),
+  })
+  applyTools(harness.ctx)
+  try {
+    // No repo or worktreeRoot configuration: both come from the Session.
+    const lead = harness.addSession('workspace-lead', 'omniagent', repo)
+    const ticket = await harness.call('feature_specify', {
+      title: 'Workspace paths', acceptance: ['paths follow the conversation'],
+    }, lead)
+    const toplevel = execFileSync('git', ['-C', repo, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
+    const project = JSON.parse(readFileSync(join(root, 'board.json'), 'utf8'))
+      .sessionProjects['workspace-lead'].project
+    assert.equal(project.repo, toplevel)
+    assert.equal(project.worktreeRoot, join(toplevel, '.omniagent', 'worktrees'))
+
+    const dispatched = await harness.call('feature_dispatch', { ticket_id: ticket.id }, lead)
+    assert.equal(dispatched.ticket.phase, 'developing')
+    assert.equal(dispatched.ticket.worktree, join(toplevel, '.omniagent', 'worktrees', `feat-${ticket.id}`))
+    assert.equal(harness.spawned.at(-1).cwd, dispatched.ticket.worktree, 'the developer starts in its worktree')
+    assert.match(readFileSync(join(repo, '.git', 'info', 'exclude'), 'utf8'), /^\.omniagent\/$/m)
+    assert.equal(
+      execFileSync('git', ['-C', repo, 'status', '--porcelain'], { encoding: 'utf8' }),
+      '',
+      'the worktree root does not pollute the repository status',
+    )
+  } finally {
+    harness.dispose()
+  }
+})
+
+test('the board defaults to $DSH_HOME/omniagent/board.json', () => {
+  const dshHome = mkdtempSync(join(tmpdir(), 'omniagent-home-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = dshHome
+  const harness = fakeCtx()
+  try {
+    applyBoard(harness.ctx, { notifyRetryMs: 60000 })
+    harness.addSession('home-lead', 'omniagent')
+    assert.ok(existsSync(join(dshHome, 'omniagent', 'board.json')))
+  } finally {
+    harness.dispose()
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(dshHome, { recursive: true, force: true })
   }
 })

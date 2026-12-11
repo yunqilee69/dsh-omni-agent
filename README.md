@@ -1,6 +1,6 @@
 # OmniAgent 功能看板（DSH agent preset / bundle）
 
-**这是一个智能体模式（agent preset），不是挂在所有会话上的插件。** 装好后在新建对话的模式列表里选 **OmniAgent**，这个会话才拥有功能看板的能力：主代理拆工单，开发/验收子代理各自在独立 worktree 工作，被打回自动唤醒原开发者，需要人决策的工单**只冻结自己**，合并后给出可直接发起 MR 的分支。standard 等其它模式下这些工具根本不存在。
+**这是一个智能体模式（agent preset），不是挂在所有会话上的插件。** 装好后在新建对话的模式列表里选 **OmniAgent**，这个会话才拥有功能看板的能力：主代理拆工单，开发/验收子代理各自在独立 worktree 工作，被打回自动唤醒原开发者，需要人决策的工单**只冻结自己**，合并后给出可直接发起 MR 的分支。standard 等其它模式下这些工具根本不存在，也不会显示或轮询 OmniAgent 对话看板。
 
 ## 目录
 
@@ -10,11 +10,11 @@ OmniAgent/
 ├── cordis.patch.yml      # 插入 preset-omni 声明：工具集 + omniagent 插件行
 ├── index.js              # 包根：Host 看板（re-export ./service），客户端模块只认包根行
 ├── service.js            # 看板实现：存储、通知、worktree、合并队列、面板 API
-├── tools.js              # 模式工具：14 个 feature_* + 编排策略（preset 挂载）
+├── tools.js              # 模式工具：17 个 feature_* + 编排策略（preset 挂载）
 ├── client.js             # 面板：对话页内的看板窄栏 + 总览页（浏览器模块）
 ├── lib/board.js          # 纯逻辑：状态机、CAS、角色校验、通知 outbox
 ├── lib/git.js            # worktree / 提交 / 单写者合并 / 冲突回滚
-├── test/                 # 51 项回归测试（node --test）
+├── test/                 # 56 项回归测试（node --test）
 ├── locale/{zh,en}.json   # 插件标题/描述
 ├── docs/DETAIL.md        # 插件详情页
 ├── docs/ARCHITECTURE.md  # 架构与实现说明（与官方 Team 模式的关系、数据流）
@@ -24,30 +24,35 @@ OmniAgent/
 ## 安装与使用
 
 ```bash
-plugin_manager install_bundle target=/Volumes/DevDisk/project/OmniAgent
+plugin_manager install_bundle target=~/project/cloudomni/dsh-omni-agent
 ```
 
 或 **Plugins → Add plugin** 选这个目录。装完：
 
 1. **新建对话**，在模式/模型菜单里选 **OmniAgent**（和 standard、minimal 并列）。
-2. 这个会话开始就有 14 个 `feature_*` 工具和编排策略；standard 会话里没有。
-3. 看板以**对话页内的常驻窄栏**出现（中栏右侧，300px）；左侧面板列表里的「看板总览」是跨对话的整页。后端常驻 Host，不依赖有没有 OmniAgent 会话。
+2. 这个会话开始就有 17 个 `feature_*` 工具和编排策略；standard 会话里没有。
+3. 看板只在 **OmniAgent 模式对话**页内以常驻窄栏出现（中栏右侧，300px）；standard 等其他模式、空白首页和右侧辅助聊天不显示，也不触发看板轮询。左侧面板列表里的「看板总览」是跨对话的整页；「OmniAgent 智能体团队」用于管理团队名称及开发、验收、通用、搜索子智能体的模型和提示词，并展示所选会话的配置快照。后端 Host 常驻，不依赖当前有没有 OmniAgent 对话。
 
 预设里带完整工具集（bash/pwsh、文件读写、搜索、子代理、提问、todo、压缩），所以开发和验收子代理继承父会话的模式后能真正干活。
 
 ## 配置
 
-`cordis.patch.yml` 的 `config`（也可用 `feature_config` 运行时改）：
+**目录不配置。** 仓库和工作树根目录跟随会话的工作区：
+
+- `repo`：`git -C <会话工作区> rev-parse --show-toplevel`；
+- `worktreeRoot`：`<repo>/.omniagent/worktrees`；建 worktree 前插件把 `.omniagent/` 写进该仓库的 `.git/info/exclude`，不产生 `git status` 噪声，也不改你的 `.gitignore`。
+
+板文件默认 `$DSH_HOME/omniagent/board.json`（通常是 `~/.dsh/omniagent/board.json`），一个 Host 一份，工单按 `sessionId` 跨工作区隔离。`cordis.patch.yml` 的 `config`（也可用 `feature_config` 运行时改）只剩：
 
 | 键 | 含义 |
 |---|---|
-| `repo` | 工单从这里拉分支和 worktree |
-| `baseBranch` | MR 的目标分支（默认 develop） |
-| `integrationBranch` | 工单分支的基线、合并目标（默认 develop） |
-| `worktreeRoot` | worktree 存放目录 |
-| `boardFile` | 工单 JSON 落盘位置（默认 `~/.omniagent/board.json`） |
+| `baseBranch` | MR 的目标分支 |
+| `integrationBranch` | 工单分支的基线、合并目标 |
+| `boardFile` | 可选覆盖；默认 `$DSH_HOME/omniagent/board.json` |
 | `mrCommand` | 全部合并后用来开 MR 的 shell 命令 |
 | `notifyRetryMs` | 通知投递失败的重试间隔 |
+
+`repo` / `worktreeRoot` 仍可作为兼容覆盖写在旧 board 的项目模板里，但面板和 `feature_config` 不再暴露；新会话不需要它们。分支是仓库策略，保留在团队面板里。
 
 角色（模型/提示词）用 `feature_config`：
 
@@ -89,7 +94,7 @@ feature_config role=reviewer  model=... prompt="..."
 
 ## 面板
 
-**一个对话一个看板**：看板固定显示在对话右侧（中栏内部），只显示当前对话的工单；左侧面板列表的「看板总览」是跨对话的整页。
+**一个 OmniAgent 对话一个看板**：看板固定显示在对话右侧（中栏内部），只显示当前对话的工单；看板摘要卡片中展示会话绑定的团队名称，点击可查看该看板会话实际绑定的版本快照（包括模型和提示词）。打开开发/验收子代理对话时，看板和团队名仍解析到其所属主会话。左侧面板列表的「看板总览」是跨对话的整页。
 **总览**：左侧栏点「看板总览」图标，列出所有有工单的对话及数量，点一行跳到该对话。
 工单行左侧有一条**流水线进度**：待派发 → 开发中 → 待验收 → 已验收 → 合并中 → 已合并，已走过的是绿色、当前站的是蓝色、失败/被打回是红色、还没到的是灰色。
 每张单右上角有**一个人工动作**，你不必等主代理：`待派发` → 派发开发，`开发中`/`需要修改` → 让开发者继续/返工，`待验收` → 唤醒验收，`已验收` → **合并**（走和 `feature_merge` 同一条写入队列）。操作失败会把原因直接显示在那一行里。
@@ -109,17 +114,17 @@ feature_config role=reviewer  model=... prompt="..."
 |---|---|---|
 | `omniagent-board`（包根） | Host | 工单持久化、通知投递、worktree、合并队列、`/omniagent/api` 面板接口 |
 
-| `preset-omniagent`（preset） | 模式 | 14 个 `feature_*` 工具 + 编排策略 + 完整工具集；只有选了这个模式的会话才有 |
+| `preset-omniagent`（preset） | 模式 | 17 个 `feature_*` 工具 + 编排策略 + 完整工具集；只有选了这个模式的会话才有 |
 
 两半在同一进程内通过 `lib/runtime.js` 交接。客户端模块只能挂在**包根行**上（DSH 的 client-modules 明确跳过 `…/gateway` 这类子路径行），所以看板必须在包根、工具放在 `./tools` 子路径由 preset 挂载。
 
 ## 验证状态
 
-- `npm test`：50 项通过，覆盖状态机、角色校验、通知、旧工单恢复、Git 合并与冲突回滚、项目模板与会话快照、看板面板（流水线、人工动作、子会话解析）、面板接口和客户端注册，以及**辅助对话只复制上下文、不发消息、不压缩**。
+- `npm test`：56 项通过，覆盖状态机、角色校验、通知、旧工单恢复、Git 合并与冲突回滚、团队模板与会话快照、团队入口跳转与四种角色配置、非 OmniAgent 对话不挂载看板、会话列表加载态、看板面板（流水线、人工动作、子会话解析）、面板接口，以及**辅助对话只复制上下文、不发消息、不压缩**。
 - 面板中插件自有按钮、状态、表头、错误和“开始”页入口支持中文与英文，并跟随 DSH 当前界面语言；工单名、验收内容、证据、代理名和 Git 路径保留原文。
 - 演练时让验收子代理在发现具体问题后调用 `feature_reject`。开发子代理重新提交后，验收子代理复核，再由主代理将通过的工单合入集成分支。
 - 看板入口与 `feature_*` 工具分别由 Web 客户端和会话预设加载。若当前 Web 实例的 `/omniagent/api/board` 返回 404，检查同一实例里 `omniagent-board` 的加载状态。插件管理器报告 `restart-required` 时，先重启原 Web 进程，再刷新页面。
 
 ## 已知边界
 
-见 `docs/DETAIL.md` 末尾：worktree 是建议写域不是沙箱；冷恢复可能被容量拒绝；面板 API 未鉴权（仅 loopback）；一个 board 文件只应被一个 Host 使用。
+见 `docs/DETAIL.md` 末尾：worktree 是建议写域不是沙箱；worktree 放在仓库内，`git clean -fdx` 会连同它一起删掉；冷恢复可能被容量拒绝；面板 API 未鉴权（仅 loopback）；一个 board 文件只应被一个 Host 使用。

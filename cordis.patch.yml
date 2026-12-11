@@ -5,11 +5,12 @@
     - id: omniagent-board
       name: '@omniagent/omni-agent'
       config:
-        repo: /Volumes/DevDisk/project/OmniAgent-sandbox/demo
-        worktreeRoot: /Volumes/DevDisk/project/OmniAgent-sandbox/worktrees
-        baseBranch: main
-        integrationBranch: develop
-        boardFile: /Volumes/DevDisk/project/OmniAgent-sandbox/board.json
+        # The board lives under $DSH_HOME/omniagent/board.json (the code
+        # default), and each ticket's repository and worktree root follow the
+        # conversation's working directory, so no machine-specific path is
+        # configured here. Branches stay explicit: they are repository policy.
+        baseBranch: 1.0.x-SNAPSHOT
+        integrationBranch: 1.0.x-SNAPSHOT
         notifyRetryMs: 20000
     - id: preset-omniagent
       name: '@deepseek-ai/dsh-agent-preset'
