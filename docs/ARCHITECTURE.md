@@ -260,7 +260,7 @@ ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register(
 
 ## 9. 辅助对话与「继续」
 
-**辅助对话**（面板右上角）把当前会话**完整复制成一份普通会话**：拿到全量上下文，**不发任何消息**，用户主动发言之前不动。
+**辅助对话**（面板右上角）把当前会话**完整复制成一份普通会话**：拿到全量上下文，**不发任何消息**，用户主动发言之前不动；复制完成后在**右侧边栏**以会话聊天标签打开（根会话地址，无子代理查询串）。
 
 ```
 POST /omniagent/api/aux { sessionId }
@@ -271,17 +271,20 @@ POST /omniagent/api/aux { sessionId }
         setup = 挂回源会话的预设与模型选择
   → workspace.attachSession(childId)                   // 与源会话同工作区，可重新打开
   → 记录 childId，返回
-客户端：
-  → ctx.uiWorkspace.openSession(childId)               // 作为普通会话打开
+客户端（面板按钮与「辅助对话（副本）」列表的「打开」走同一个 openAuxiliaryChat）：
+  → await ctx.sessions.refresh()                        // 新副本先进入会话列表
+  → ctx.sidebarRight.openResource(
+      `dsh-resource://subagentchat/session/${encodeURIComponent(childId)}`,
+      { kind: 'subagentchat', preferNewPane: true })    // 右侧边栏的会话聊天标签（根会话地址，无查询串）
 ```
 
 **为什么不用 `ctx.subagents.startActivation`**：DSH 的子代理 API 的 `prompt` 是必填的初始消息，`manager.startLocal` 会把它投进子会话收件箱并 `wake()`，所以每开一次辅助对话都会**自动触发一轮模型调用**。本插件只想复制上下文，故直接建会话（`seed` + `inheritedEventCount` 就是 fork 的语义：`session/end-seed` 标记继承边界，开放的尾部补 `forked` 结束事件）。
 
 **为什么没有 `/compact`**：复制出来的就是完整上下文，压缩会把它削掉，与"辅助对话要有完整上下文"冲突；也因此不再需要客户端在子会话上执行命令。
 
-**为什么是普通会话而不是子代理**：客户端给会话挂上子代理地址（`SubagentAddress`）后，所有 prompt 会改走 `remote.subagents.prompt`，而复制出来的会话不在任何子代理树里，提问会失败。所以它按普通会话打开，prompt 走常规通道，只有用户真正发消息时才产生模型调用。
+**为什么在右侧边栏、又为什么用根会话地址**：DSH 的 `subagentchat` 资源就是「会话聊天」标签。带 `?parent=…&mode=…` 查询串的是子代理地址（`subagentChatAddress`）；不带查询串的 `dsh-resource://subagentchat/session/<id>` 是根会话地址（`sessionChatAddress`），DSH 的 `parseSubagentChatAddress` 遇到空查询串直接返回会话 id，客户端据此按普通会话保留引用。副本本身就是普通会话（`meta.parentSession` 只记来源，没有 `origin: 'subagent'`，`sessions.subagentAddress` 不会把它当子代理），所以用根会话地址打开后 prompt 走常规通道，只有用户真正发消息时才产生模型调用；客户端也不会把它挂上 `SubagentAddress` 改走 `remote.subagents.prompt`。关闭这个右侧栏标签只释放会话引用，不影响主会话。打开只调 `ctx.sidebarRight.openResource`，不调用 `ctx.uiWorkspace.openSession`，不会替换主会话区。
 
-面板里的「辅助对话（副本）」区列出开过的副本，点「打开」回到该会话。
+面板里的「辅助对话（副本）」区列出开过的副本，点「打开」走同一条右侧栏打开路径（同样先 `sessions.refresh()` 再 `openResource`，不会再次复制）。
 
 **继续**（工单行）：当 DSH 因为报错/中断停下、但任务没完成时，点它等于「给该动的角色发一条消息让它接着做」：
 
@@ -431,10 +434,10 @@ feature_config role=reviewer  prompt="..."
 
 ```bash
 cd ~/project/cloudomni/dsh-omni-agent
-npm test        # 66 项
+npm test        # 67 项
 ```
 
-覆盖：状态迁移与 CAS、角色校验、打回重开、通知投递与失败降级、Git 合并与冲突回滚、**工单按会话隔离与总览接口**、**继续接口**、**辅助对话：只复制上下文、不发消息、不压缩**、**会话行标记**、时间显示、中英文案、工单行按钮 → `subagentAddress` → `openSession` 的跳转路径、总览行 → 打开对应会话，以及三文档任务包（文档哈希/条目 id、设计确认门禁、任务依赖、测试报告/三文档验收、任务包卡片）。
+覆盖：状态迁移与 CAS、角色校验、打回重开、通知投递与失败降级、Git 合并与冲突回滚、**工单按会话隔离与总览接口**、**继续接口**、**辅助对话：只复制上下文、不发消息、不压缩、面板按钮与副本列表都先 refresh 再以无查询串的根会话地址在右侧边栏打开（不调 `uiWorkspace.openSession`、不用 `subagentAddress`）**、**会话行标记**、时间显示、中英文案、工单行按钮 → `subagentAddress` → `openSession` 的跳转路径、总览行 → 打开对应会话，以及三文档任务包（文档哈希/条目 id、设计确认门禁、任务依赖、测试报告/三文档验收、任务包卡片）。
 
 在线检查：
 
