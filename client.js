@@ -1542,12 +1542,16 @@ window.__ModuleLoader__.load({
 
     /**
      * Open an auxiliary conversation: the Host copied the source context into an
-     * ordinary Session, so it opens like any other conversation (no subagent
-     * address and no subagent chat resource).
+     * ordinary Session that sends nothing on its own. It opens as a Session chat
+     * tab in the right sidebar, addressed by the query-less root Session chat
+     * address (DSH's `sessionChatAddress`), not as a subagent child: there is no
+     * `parent`/`mode` query and no `subagentAddress`, so prompts take the ordinary
+     * conversation route and closing the tab leaves the main conversation alone.
      */
     const openAuxiliaryChat = async (client, childId) => {
       await client.sessions.refresh()
-      client.uiWorkspace.openSession(childId)
+      const resource = `dsh-resource://subagentchat/session/${encodeURIComponent(childId)}`
+      client.sidebarRight.openResource(resource, { kind: 'subagentchat', preferNewPane: true })
     }
 
     const boardSessions = { at: 0, ids: new Set() }
