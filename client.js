@@ -87,8 +87,8 @@ window.__ModuleLoader__.load({
       'epic.warning.uncovered-design': '设计项未被任务覆盖：{ref}',
       'epic.warning.uncovered-test': '测试项未被任务覆盖：{ref}',
       'epic.warning.overlapping-scope': '并行任务文件范围重叠：{tasks}',
-      'panel.auxiliaryHint': '给当前对话 fork 一个子代理（继承完整上下文），开在右栏边上；可以边聊边问，它默认不改工单状态。',
-      'aux.title': '辅助对话（子代理）',
+      'panel.auxiliaryHint': '把当前会话的完整上下文复制一份用于问答和排查；不会自动发消息，你提问时才动。',
+      'aux.title': '辅助对话（副本）',
       'aux.open': '打开',
       'mark.title': '这个会话有看板',
       'projects.title': 'OmniAgent 智能体团队',
@@ -231,8 +231,8 @@ window.__ModuleLoader__.load({
       'epic.warning.uncovered-design': 'Design item not covered by a task: {ref}',
       'epic.warning.uncovered-test': 'Test item not covered by a task: {ref}',
       'epic.warning.overlapping-scope': 'Parallel tasks overlap in files: {tasks}',
-      'panel.auxiliaryHint': 'Fork a helper subagent of this conversation beside the chat; it inherits the full context and leaves the board alone.',
-      'aux.title': 'Auxiliary chats',
+      'panel.auxiliaryHint': 'Copy this conversation’s full context for questions and investigation; nothing is sent until you write.',
+      'aux.title': 'Auxiliary copies',
       'aux.open': 'Open',
       'mark.title': 'This conversation has a board',
       'projects.title': 'OmniAgent agent teams',
@@ -1541,19 +1541,13 @@ window.__ModuleLoader__.load({
 
 
     /**
-     * Open an auxiliary conversation: a fork child of the live conversation, so
-     * it is addressed as a subagent chat and opens beside the chat in a pane.
+     * Open an auxiliary conversation: the Host copied the source context into an
+     * ordinary Session, so it opens like any other conversation (no subagent
+     * address and no subagent chat resource).
      */
     const openAuxiliaryChat = async (client, childId) => {
-      let address = client.sessions.subagentAddress(childId)
-      if (address === undefined) {
-        await client.sessions.refresh()
-        address = client.sessions.subagentAddress(childId)
-      }
-      if (address === undefined) return
-      const query = new URLSearchParams({ parent: address.parentSessionId, mode: address.mode })
-      const resource = `dsh-resource://subagentchat/session/${encodeURIComponent(address.childSessionId)}?${query}`
-      client.sidebarRight.openResource(resource, { kind: 'subagentchat', preferNewPane: true })
+      await client.sessions.refresh()
+      client.uiWorkspace.openSession(childId)
     }
 
     const boardSessions = { at: 0, ids: new Set() }

@@ -64,6 +64,7 @@ function fakeCtx(options = {}) {
   }
   services.set('sessions', sessionsService)
   services.set('agentPresets', options.agentPresets)
+  if (options.agentDefaultModel !== undefined) services.set('agentDefaultModel', options.agentDefaultModel)
   services.set('workingDirectory', { get: (session) => options.workingDirectory?.(session) ?? session?.workspace })
   if (options.workspaceRegistry !== undefined) services.set('workspaceRegistry', options.workspaceRegistry)
   const agents = {
@@ -443,10 +444,39 @@ test('continue resumes a delivery incident and starts the reviewer again', async
   }
 })
 
-test('the auxiliary conversation is a continuable fork of the live conversation', async () => {
+test('the auxiliary conversation copies the context and sends nothing', async () => {
   const { root, repo } = makeRepo()
-  const liveAgent = { id: LEAD.id, name: 'lead' }
-  const harness = fakeCtx({ agents: () => liveAgent })
+  const mounted = []
+  const liveAgent = {
+    id: LEAD.id,
+    name: 'lead',
+    session: {
+      header: { cwd: repo },
+      snapshotEvents: () => [
+        { type: 'session/start', seq: 0, time: 1, data: {} },
+        { type: 'user/message', seq: 1, time: 2, data: { id: 'm-1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] } },
+        { type: 'turn/start', seq: 2, time: 3, data: { turn: 1 } },
+        { type: 'step/start', seq: 3, time: 4, data: { turn: 1, step: 1 } },
+        { type: 'assistant/message', seq: 4, time: 5, data: { turn: 1, step: 1, stream: [], message: { id: 'a-1', role: 'assistant', source: { kind: 'model', provider: 'p', model: 'm' }, content: [{ type: 'text', text: 'hi' }] } } },
+        { type: 'step/end', seq: 5, time: 6, data: { turn: 1, step: 1 } },
+        { type: 'turn/end', seq: 6, time: 7, data: { turn: 1 } },
+      ],
+    },
+  }
+  const attached = []
+  const harness = fakeCtx({
+    agents: () => liveAgent,
+    liveAgent,
+    agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) },
+    agentPresets: {
+      presetForSession: () => 'omniagent',
+      resolve: async (id) => ({ id }),
+      mount: async (agentCtx, id) => { mounted.push(id) },
+    },
+    workspaceRegistry: {
+      list: () => [{ sessionIds: [LEAD.id], attachSession: async (id) => { attached.push(id) } }],
+    },
+  })
   applyBoard(harness.ctx, {
     repo,
     baseBranch: 'main',
@@ -457,23 +487,65 @@ test('the auxiliary conversation is a continuable fork of the live conversation'
   applyTools(harness.ctx)
   try {
     const handler = harness.routes[0].handler
-    const read = () => {
-      let body = ''
-      const res = { writeHead: () => {}, end: (chunk) => { body = chunk } }
-      return { res, body: () => JSON.parse(body) }
-    }
+    let body = ''
+    const res = { writeHead: () => {}, end: (chunk) => { body = chunk } }
     const request = Readable.from([Buffer.from(JSON.stringify({ sessionId: LEAD.id }))])
     request.method = 'POST'
     request.url = '/omniagent/api/aux'
     request.socket = { remoteAddress: '127.0.0.1' }
-    const response = read()
-    await handler(request, response.res)
-    const result = response.body()
+    await handler(request, res)
+    const result = JSON.parse(body)
     assert.equal(result.ok, true)
-    assert.equal(result.childId, 's-spawned')
-    assert.equal(harness.spawned.at(-1).provider, 'fork', 'the child inherits the parent conversation')
-    assert.equal(harness.spawned.at(-1).parent, liveAgent)
-    assert.deepEqual(result.board.auxiliary.map((row) => row.id), ['s-spawned'])
+    const [created] = harness.sessions.created
+    assert.equal(created.sessionId, result.childId, 'the panel opens the created session')
+    assert.deepEqual(harness.sessions.flushed, [liveAgent.session], 'the live log is durable before the copy')
+    assert.deepEqual(harness.spawned, [], 'no subagent activation runs, so no prompt is sent')
+    assert.deepEqual(harness.deliveries, [], 'the copy is never woken by a message')
+    assert.equal(created.seed.find((event) => event.type === 'turn/end').seq, 6, 'the copy stops at the last completed turn')
+    assert.equal(created.seed.find((event) => event.type === 'user/message').data.content[0].text, 'hello', 'the copied history keeps the context')
+    const marker = created.seed.find((event) => event.type === 'session/end-seed')
+    assert.equal(marker?.data.inherited, true, 'the copy marks the inherited cut')
+    assert.deepEqual(created.seed.slice(0, 7).map((event) => event.seq), [0, 1, 2, 3, 4, 5, 6], 'history is copied verbatim')
+    assert.equal(created.inheritedEventCount, 7)
+    assert.equal(created.meta.parentSession, LEAD.id)
+    assert.equal(created.meta.agentPreset, 'omniagent', 'the copy keeps the source mode')
+    assert.equal(created.meta.cwd, repo, 'the copy starts in the source working directory')
+    assert.equal(created.meta.isSeeded, true)
+    assert.deepEqual(created.agentOptions, { provider: 'p', model: 'm' }, 'the copy inherits the model selection')
+    await created.setup({})
+    assert.deepEqual(mounted, ['omniagent'], 'the copy mounts the same preset composition')
+    assert.deepEqual(attached, [result.childId], 'the copy joins the source workspace')
+    assert.deepEqual(result.board.auxiliary.map((row) => row.id), [result.childId])
+  } finally {
+    harness.dispose()
+  }
+})
+
+test('an auxiliary conversation needs a live source session', async () => {
+  const { root, repo } = makeRepo()
+  const harness = fakeCtx({ agents: () => undefined })
+  applyBoard(harness.ctx, {
+    repo,
+    baseBranch: 'main',
+    integrationBranch: 'develop',
+    worktreeRoot: join(root, 'wt'),
+    boardFile: join(root, 'board.json'),
+  })
+  applyTools(harness.ctx)
+  try {
+    const handler = harness.routes[0].handler
+    let body = ''
+    let status = 0
+    const res = { writeHead: (code) => { status = code }, end: (chunk) => { body = chunk } }
+    const request = Readable.from([Buffer.from(JSON.stringify({ sessionId: LEAD.id }))])
+    request.method = 'POST'
+    request.url = '/omniagent/api/aux'
+    request.socket = { remoteAddress: '127.0.0.1' }
+    await handler(request, res)
+    assert.equal(status, 409)
+    assert.equal(JSON.parse(body).error, 'session-not-live')
+    assert.deepEqual(harness.sessions.created, [], 'nothing is created without a live source')
+    assert.deepEqual(harness.spawned, [], 'no subagent activation is attempted')
   } finally {
     harness.dispose()
   }

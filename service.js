@@ -4,7 +4,7 @@
  * board and its panel stay available whether or not a session is in OmniAgent
  * mode; the mode itself only contributes tools through `index.js`.
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
@@ -20,6 +20,81 @@ export const name = 'omniagent-board'
 
 /** Host services the board needs. The web server is awaited separately. */
 export const inject = ['subagents', 'agents', 'sessions', 'agentPresets', 'workingDirectory']
+
+/**
+ * Fork-seed construction over an exact prefix: copy the source events, mark the
+ * inherited cut, and close an open tail with `forked` closers. Mirrors
+ * `buildForkSeed` in `@deepseek-ai/dsh-session`, which is not importable from a
+ * bundle that does not depend on it; a copied child owns no inbox, so its own
+ * log starts with this marker and the closers.
+ */
+function forkSeed(events, boundary) {
+  const seed = events.slice(0, boundary + 1)
+  const last = seed[seed.length - 1]
+  seed.push({ type: 'session/end-seed', seq: last.seq + 1, time: last.time, data: { inherited: true } })
+  const open = openTail(seed)
+  if (open === null) return seed
+  let seq = last.seq + 2
+  if (open.step !== null) seed.push({ type: 'step/end', seq: seq++, time: last.time, data: { turn: open.turn, step: open.step } })
+  seed.push({ type: 'turn/end', seq, time: last.time, data: { turn: open.turn, reason: { kind: 'forked' } } })
+  return seed
+}
+
+/** Cached fork-seed builder: the Harness's own when this row can resolve it. */
+let forkSeedBuilder
+
+/**
+ * Build a fork seed, preferring the Harness's `buildForkSeed` so the copy keeps
+ * the exact contract of an ordinary fork. A bundle has no dependency edge on
+ * `@deepseek-ai/dsh-session`, so resolution can fail; the local `forkSeed`
+ * above is byte-identical for the balanced and open-tail cases.
+ * @returns the seed builder to use.
+ */
+async function resolveForkSeed() {
+  if (forkSeedBuilder !== undefined) return forkSeedBuilder
+  try {
+    const module = await import('@deepseek-ai/dsh-session/fork')
+    forkSeedBuilder = typeof module.buildForkSeed === 'function' ? module.buildForkSeed : forkSeed
+  } catch {
+    forkSeedBuilder = forkSeed
+  }
+  return forkSeedBuilder
+}
+
+/** The turn and step a prefix leaves open, or null when its tail is balanced. */
+function openTail(events) {
+  let turn = null
+  let step = null
+  for (const event of events) {
+    if (event.type === 'turn/start') { turn = event.data.turn; step = null }
+    else if (event.type === 'turn/end') { turn = null; step = null }
+    else if (event.type === 'step/start') step = event.data.step
+    else if (event.type === 'step/end') step = null
+  }
+  return turn === null ? null : { turn, step }
+}
+
+/** Route the child starts on: the host default selection, as an ordinary fork does. */
+function defaultSelection(ctx) {
+  const selection = ctx.get('agentDefaultModel')?.currentSelection()
+  return selection === undefined
+    ? {}
+    : { provider: selection.provider, model: selection.model }
+}
+
+/**
+ * Setup for a copied conversation: the same preset composition as the source
+ * session, so the copy keeps that mode's tools, prompt, and model selection.
+ * @param ctx - host context.
+ * @param presetId - preset id recorded for the source session.
+ * @returns the agent setup callback, or undefined when no preset registry is composed.
+ */
+async function composeAuxSetup(ctx, presetId) {
+  const presets = ctx.get('agentPresets')
+  if (presets === undefined) return undefined
+  const resolved = (await presets.resolve(presetId)).id
+  return async (agentCtx) => { await presets.mount(agentCtx, resolved) }
+}
 
 /** JSON body read from one panel request. */
 async function readJson(request) {
@@ -589,9 +664,13 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * One auxiliary conversation: a `fork` child of the live conversation, so it
-   * inherits the whole context and can be asked follow-up questions beside the
-   * chat. The panel opens it as a subagent chat in a right-Sidebar pane.
+   * One auxiliary conversation: a session copy that inherits the current
+   * context and sends nothing. `ctx.subagents.startActivation` is not used on
+   * purpose: DSH's subagent API admits an initial prompt into the child's inbox
+   * and wakes it, so every auxiliary chat would open with an unsolicited turn.
+   * A copied session has no inbox, so the child stays idle until the user
+   * writes. It is an ordinary session (not a subagent child) so the panel opens
+   * it as a normal chat.
    */
   const startAux = async ({ sessionId, signal }) => {
     refresh()
@@ -601,24 +680,50 @@ export function apply(ctx, config = {}) {
       error.code = 'session-not-live'
       throw error
     }
-    const seq = (data.aux?.[sessionId]?.length ?? 0) + 1
-    const activation = await ctx.subagents.startActivation({
-      provider: 'fork',
-      label: `aux ${sessionId}`,
-      name: `aux-${seq}`,
-      prompt: [{
-        type: 'text',
-        text: '你是当前对话的辅助会话，用于回答问题、读代码、查看看板工单。'
-          + '除非用户明确要求，不要修改工单状态或写文件。',
-      }],
-      parent: agent,
+    const sessions = ctx.get('sessions')
+    if (sessions === undefined) {
+      const error = new Error('当前 Host 没有会话存储，无法复制上下文')
+      error.code = 'sessions-unavailable'
+      throw error
+    }
+    const source = sessions.get(sessionId) ?? agent.session
+    // Durable first: the copy is built from the live log, so anything appended
+    // since the last checkpoint must land before the child adopts the prefix.
+    await sessions.flush?.(agent.session)
+    const events = agent.session.snapshotEvents()
+    // Copy through the last completed turn, as a fork does, so an in-flight turn
+    // never leaks a half-written step into the copy.
+    const end = events.findLastIndex((event) => event.type === 'turn/end')
+    const presetId = ctx.get('agentPresets')?.presetForSession(source)
+    const buildSeed = await resolveForkSeed()
+    const childId = `session-${randomUUID()}`
+    await ctx.agents.create({
+      sessionId: childId,
+      ...(end < 0 ? {} : { seed: buildSeed(events, end), inheritedEventCount: end + 1 }),
+      meta: {
+        ...(source.header.cwd === undefined ? {} : { cwd: source.header.cwd }),
+        parentSession: sessionId,
+        isSeeded: end >= 0,
+        ...(presetId === undefined || presetId === null ? {} : { agentPreset: presetId }),
+      },
+      agentOptions: defaultSelection(ctx),
+      setup: await composeAuxSetup(ctx, presetId),
       signal: signal ?? lifetime.signal,
-      delivery: 'caller',
     })
-    activation.result.catch(() => {})
-    board.recordAux(data, sessionId, activation.childId)
+    // Same workspace as the source, so the copy is listed and reopenable like
+    // any other session; the panel still tracks it as an auxiliary conversation.
+    const workspaces = ctx.get('workspaceRegistry')
+    const workspace = workspaces?.list().find((candidate) => candidate.sessionIds.includes(sessionId))
+    if (workspace !== undefined) {
+      try {
+        await workspace.attachSession(childId)
+      } catch { /* the copy still opens even when the workspace refuses it */ }
+    }
+    // The created agent's loop is owned by the agent registry; this row only
+    // records the identity, so a restart resumes it like any other session.
+    board.recordAux(data, sessionId, childId)
     save()
-    return { childId: activation.childId, name: activation.name }
+    return { childId }
   }
 
   const userActor = { sessionId: 'user', name: 'you (panel)', isLead: true }
