@@ -10,6 +10,8 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 
 import * as board from './lib/board.js'
+import * as docs from './lib/docs.js'
+import * as epic from './lib/epic.js'
 import * as git from './lib/git.js'
 import { runtime } from './lib/runtime.js'
 
@@ -190,6 +192,53 @@ export function apply(ctx, config = {}) {
     return git.ensureIntegrationWorktree({ repo: repository, worktreeRoot: root, branch, path: join(root, directory) })
   }
 
+  /** Read and hash-check the three documents frozen on a task ticket. */
+  const verifyTicketDocs = (ticket) => {
+    if (ticket.docs === null || ticket.docs === undefined) return
+    for (const kind of docs.DOC_KINDS) {
+      const ref = ticket.docs[kind]
+      if (ref === null || ref === undefined) {
+        throw new board.BoardError('doc-modified', `ticket ${ticket.id} has no ${kind} document snapshot`)
+      }
+      docs.verifyDoc(ref, docs.readDocFile(ref.path))
+    }
+  }
+
+  /** Read and hash-check every document the epic has written so far. */
+  const verifyEpicDocs = (record) => {
+    for (const kind of docs.DOC_KINDS) {
+      const ref = record[kind]
+      if (ref === null || ref === undefined) continue
+      docs.verifyDoc(ref, docs.readDocFile(ref.path))
+    }
+  }
+
+  /** Dispatch gate for one task ticket: epic ready, docs intact, dependencies merged. */
+  const assertTaskGate = (ticket) => {
+    if (ticket.epicId == null) return
+    const record = epic.getEpic(data, ticket.epicId)
+    if (record.status !== 'design_ready') {
+      throw new board.BoardError(
+        'epic-not-ready',
+        `epic ${record.id} is ${record.status}; task ticket ${ticket.id} cannot be dispatched`,
+      )
+    }
+    verifyTicketDocs(ticket)
+    epic.assertDispatchable(data, ticket)
+  }
+
+  /** Append the completion notice when the last task ticket of an epic merges. */
+  const noteEpicDone = (ticketId, lead) => {
+    const completed = epic.afterTicketMerged(data, ticketId)
+    if (completed !== null) {
+      lead.push(
+        `[omniagent] epic ${completed.id} (${completed.title}) is done: every task ticket is merged. `
+        + 'Run the integration checks from the test document on the integration branch, then call feature_release_status.',
+      )
+    }
+    return lead
+  }
+
   const isOmniAgentSession = (session) => session !== undefined && ctx.agentPresets.presetForSession(session) === 'omniagent'
   const admitsMessage = (event) => event.type === 'user/message'
     || (event.type === 'agent/inbox/spliced' && event.data.inserted.length > 0)
@@ -333,6 +382,23 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  const docLines = (ticket) => {
+    if (ticket.docs === null || ticket.docs === undefined) return []
+    const rows = ['requirement', 'design', 'test'].map((kind) => {
+      const ref = ticket.docs[kind]
+      return ref === null || ref === undefined
+        ? null
+        : `- ${kind}: ${ref.path} (v${ref.version}, sha256 ${String(ref.sha256).slice(0, 12)})`
+    }).filter(Boolean)
+    const refs = ticket.taskRefs ?? { requirement: [], design: [], test: [] }
+    return [
+      'Documents (read all three before starting; they are the contract):',
+      ...rows,
+      `Your task refs: requirement ${(refs.requirement ?? []).join(', ') || '—'}; `
+        + `design ${(refs.design ?? []).join(', ') || '—'}; test ${(refs.test ?? []).join(', ') || '—'}.`,
+    ]
+  }
+
   const developerPrompt = (ticket) => {
     const role = ticketProject(ticket).roles.developer ?? {}
     const criteria = ticket.acceptance.map((criterion) => `- ${criterion.id}: ${criterion.text}`).join('\n')
@@ -343,6 +409,8 @@ export function apply(ctx, config = {}) {
       `Worktree (your only write scope): ${ticket.worktree}`,
       `Branch: ${ticket.branch} (based on ${ticket.baseCommit})`,
       '',
+      ...docLines(ticket),
+      ticket.docs ? '' : null,
       'Acceptance criteria:',
       criteria,
       ticket.files.length > 0 ? `Expected file scope: ${ticket.files.join(', ')}` : '',
@@ -351,8 +419,11 @@ export function apply(ctx, config = {}) {
       'Work inside the worktree only, then call feature_submit with ticket_id, expected_revision (the revision you just read), '
         + 'a one-paragraph summary, and the exact self-test command you ran with its result. '
         + 'Commit your work if you like; the board also commits anything left uncommitted at submit time.',
+      ticket.docs
+        ? 'This is a task ticket: feature_submit also requires test_report: [{ id, result, evidence }] covering every test ref.'
+        : null,
       'If the work cannot be finished without a human decision, call feature_escalate with a precise question.',
-    ].filter((line) => line !== '').join('\n')
+    ].filter((line) => line !== null && line !== undefined && line !== '').join('\n')
   }
 
   const reviewerPrompt = (ticket) => {
@@ -365,14 +436,20 @@ export function apply(ctx, config = {}) {
       `Worktree: ${ticket.worktree}`,
       `Branch: ${ticket.branch}; review the diff against ${ticket.baseCommit}.`,
       '',
+      ...docLines(ticket),
+      ticket.docs ? '' : null,
       'Acceptance criteria:',
       criteria,
       '',
       `Call feature_get with ticket_id="${ticket.id}" first. Inspect the diff and, when the project supports it, run the tests.`,
       'Judge every criterion. If all hold, call feature_accept with the current expected_revision.',
       'If any fails, call feature_reject with those criterion ids and concrete evidence (command output, file and line, or missing behaviour).',
+      ticket.docs
+        ? 'For a task ticket, feature_accept also needs evidence covering all three documents, and the latest test_report must be all pass. '
+          + 'feature_reject may add doc_failures: [{ doc, ref, evidence }] plus the failed criterion ids.'
+        : null,
       'You may not edit code and you may not accept work you wrote.',
-    ].filter((line) => line !== '').join('\n')
+    ].filter((line) => line !== null && line !== undefined && line !== '').join('\n')
   }
 
   // One writer at a time touches the integration branch.
@@ -439,6 +516,23 @@ export function apply(ctx, config = {}) {
       requestedSessionId: requestedSessionId ?? null,
       auxiliary: board.listAux(data, sessionId),
       release: board.releaseStatus(data, sessionId),
+      epics: epic.listEpics(data, { sessionId }).map((record) => {
+        const view = epic.viewEpic(data, record)
+        return {
+          id: view.id,
+          title: view.title,
+          status: view.status,
+          revision: view.revision,
+          requirement: view.requirement,
+          design: view.design,
+          test: view.test,
+          tasks: view.tasks,
+          warnings: view.warnings,
+          abortReason: view.abortReason,
+          createdAt: view.createdAt,
+          updatedAt: view.updatedAt,
+        }
+      }),
       human: board.humanQueue(data, sessionId).map((ticket) => ({
         id: ticket.id,
         title: ticket.title,
@@ -461,6 +555,13 @@ export function apply(ctx, config = {}) {
         branch: ticket.branch,
         worktree: ticket.worktree,
         acceptance: ticket.acceptance,
+        epicId: ticket.epicId ?? null,
+        taskId: ticket.taskId ?? null,
+        dependsOn: ticket.dependsOn ?? [],
+        docs: ticket.docs ?? null,
+        taskRefs: ticket.taskRefs ?? null,
+        acceptanceEvidence: ticket.acceptanceEvidence ?? null,
+        blockedBy: ticket.epicId ? epic.dependencyBlockers(data, ticket) : [],
         pendingNotices: ticket.outbox.length,
         mergeCommit: ticket.mergeCommit,
         lastSubmission: ticket.submissions.at(-1) ?? null,
@@ -539,12 +640,152 @@ export function apply(ctx, config = {}) {
       save()
       return board.view(ticket)
     }),
-    get: freshened((id) => board.view(board.getTicket(data, id))),
+    createEpic: freshened(({ title, requirement, sessionId, actor }) => {
+      const resolvedSession = sessionId ?? leadAgent?.id
+      const project = resolvedSession !== undefined
+        ? ensureSessionProject(resolvedSession, { locked: true }).project
+        : defaultProject()
+      const record = epic.createEpic(data, {
+        title,
+        requirement,
+        sessionId: resolvedSession ?? null,
+        project,
+        actor,
+      })
+      save()
+      return { epic: epic.viewEpic(data, record) }
+    }),
+    getEpic: freshened(({ epicId, includeDocs = false }) => {
+      const record = epic.getEpic(data, epicId)
+      verifyEpicDocs(record)
+      const view = epic.viewEpic(data, record)
+      if (includeDocs !== true) return { epic: view }
+      const documents = {}
+      for (const kind of docs.DOC_KINDS) {
+        const ref = record[kind]
+        documents[kind] = ref === null || ref === undefined ? null : docs.readDocFile(ref.path)
+      }
+      return { epic: view, documents }
+    }),
+    listEpics: freshened(({ sessionId, status } = {}) => {
+      const epics = epic.listEpics(data, { sessionId, status }).map((record) => ({
+        ...epic.epicSummary(data, record),
+        revision: record.revision,
+        updatedAt: record.updatedAt,
+      }))
+      return { epics, count: epics.length }
+    }),
+    updateRequirement: freshened(({ epicId, expectedRevision, requirement, actor }) => {
+      const record = epic.updateRequirement(data, epicId, expectedRevision, requirement, actor)
+      save()
+      return { epic: epic.viewEpic(data, record) }
+    }),
+    confirmRequirement: freshened(({ epicId, expectedRevision, verdict, answer, actor }) => {
+      const record = epic.confirmRequirement(data, epicId, expectedRevision, { verdict, answer, actor })
+      save()
+      return { epic: epic.viewEpic(data, record) }
+    }),
+    designEpic: freshened(({ epicId, expectedRevision, design, test, tasks, actor }) => {
+      const result = epic.designDraft(data, epicId, expectedRevision, { design, test, tasks }, actor)
+      save()
+      return { epic: epic.viewEpic(data, result.epic), warnings: result.warnings }
+    }),
+    confirmDesign: freshened(({ epicId, expectedRevision, verdict, answer, actor }) => {
+      if (verdict === 'confirm') verifyEpicDocs(epic.getEpic(data, epicId))
+      const record = epic.confirmDesign(data, epicId, expectedRevision, { verdict, answer, actor })
+      const ticketIds = [...record.tickets]
+      if (verdict === 'confirm') {
+        const snapshot = epic.docsSnapshot(record)
+        for (const task of record.tasks) {
+          board.specify(data, {
+            id: task.ticketId,
+            title: task.title,
+            acceptance: task.acceptance,
+            files: task.files,
+            sessionId: record.sessionId,
+            project: record.project,
+            epicId: record.id,
+            taskId: task.id,
+            dependsOn: task.dependsOn,
+            docs: snapshot,
+            taskRefs: {
+              requirement: task.requirementRefs,
+              design: task.designRefs,
+              test: task.testRefs,
+            },
+            docIds: {
+              requirement: [...record.docIds.requirement],
+              design: [...record.docIds.design],
+              test: [...record.docIds.test],
+            },
+          })
+        }
+      }
+      save()
+      return {
+        epic: epic.viewEpic(data, record),
+        tickets: ticketIds.map((id) => board.view(board.getTicket(data, id))),
+        lead: verdict === 'confirm' ? [`epic ${record.id} design confirmed: ${ticketIds.length} task ticket(s) created`] : [],
+      }
+    }),
+    abortEpic: freshened(({ epicId, expectedRevision, reason, actor }) => {
+      const record = epic.getEpic(data, epicId)
+      if (epic.TERMINAL.has(record.status)) {
+        throw new board.BoardError('epic-terminal', `epic ${record.id} is already ${record.status}`)
+      }
+      const lead = []
+      for (const ticketId of [...record.tickets]) {
+        const ticket = board.getTicket(data, ticketId)
+        if (['merged', 'aborted'].includes(ticket.phase)) continue
+        const result = board.transition(data, ticket.id, 'abort', {
+          actor,
+          expectedRevision: ticket.revision,
+          payload: { reason: `epic ${record.id} aborted${reason ? `: ${reason}` : ''}` },
+        })
+        lead.push(...(result.lead ?? []))
+      }
+      const aborted = epic.abortEpic(data, epicId, expectedRevision, reason, actor)
+      save()
+      return {
+        epic: epic.viewEpic(data, aborted),
+        tickets: record.tickets.map((id) => board.view(board.getTicket(data, id))),
+        lead,
+      }
+    }),
+    get: freshened((id) => {
+      const ticket = board.getTicket(data, id)
+      if (ticket.epicId != null) verifyTicketDocs(ticket)
+      const view = board.view(ticket)
+      if (ticket.epicId != null) {
+        const record = epic.getEpic(data, ticket.epicId)
+        view.epic = {
+          id: record.id,
+          title: record.title,
+          status: record.status,
+          taskId: ticket.taskId,
+          dependsOn: ticket.dependsOn ?? [],
+          requirementRefs: ticket.taskRefs?.requirement ?? [],
+          designRefs: ticket.taskRefs?.design ?? [],
+          testRefs: ticket.taskRefs?.test ?? [],
+          docs: ticket.docs ?? null,
+          blockedBy: epic.dependencyBlockers(data, ticket),
+          designConfirmedAt: record.design?.confirmedAt ?? null,
+        }
+      }
+      return view
+    }),
     list: freshened((filter = {}) => board.listTickets(data, filter).map((ticket) => board.view(ticket))),
     transition: freshened((id, action, options) => {
+      const ticket = board.getTicket(data, id)
+      if (ticket.epicId != null) {
+        if (action === 'claim') assertTaskGate(ticket)
+        if (['accept', 'reject', 'submit'].includes(action)) verifyTicketDocs(ticket)
+      }
       const result = board.transition(data, id, action, options)
+      const lead = [...(result.lead ?? [])]
+      if (action === 'merge_ok') noteEpicDone(id, lead)
       save()
-      return { ticket: board.view(result.ticket), lead: result.lead }
+      return { ticket: board.view(result.ticket), lead }
     }),
     bindReviewer: freshened((id, reviewer) => {
       const ticket = board.bindReviewer(data, id, reviewer)
@@ -557,8 +798,12 @@ export function apply(ctx, config = {}) {
      * start the reviewer. The lead is not asked to dispatch one, so a finished
      * developer turn does not need another lead turn to move the ticket on.
      */
-    submit: freshened(async ({ ticketId, expectedRevision, actor, summary, selfTest }) => {
+    submit: freshened(async ({ ticketId, expectedRevision, actor, summary, selfTest, testReport }) => {
       const ticket = board.getTicket(data, ticketId)
+      if (ticket.epicId != null) {
+        verifyTicketDocs(ticket)
+        board.validateTestReport(ticket, testReport)
+      }
       let commit = null
       if (ticket.worktree !== null) {
         const made = git.commitWorktree({
@@ -570,7 +815,7 @@ export function apply(ctx, config = {}) {
       const result = board.transition(data, ticketId, 'submit', {
         actor,
         expectedRevision,
-        payload: { summary, selfTest, commit },
+        payload: { summary, selfTest, commit, testReport },
       })
       save()
       if (result.ticket.phase !== 'review_pending') {
@@ -616,6 +861,10 @@ export function apply(ctx, config = {}) {
       const project = ticketProject(ticket)
       const parent = ticketLead(ticket)
       if (parent === undefined) throw new Error('no live parent agent for this ticket')
+      if (ticket.epicId != null) {
+        if (role === 'reviewer') verifyTicketDocs(ticket)
+        else assertTaskGate(ticket)
+      }
       if (role === 'reviewer') {
         const bound = ticket.reviewer
         // sendMessage can also restore a continuable child that is not resident.
@@ -759,13 +1008,14 @@ export function apply(ctx, config = {}) {
               expectedRevision: current(),
               payload: { commit: result.commit },
             })
+            const lead = noteEpicDone(ticket.id, [...(done.lead ?? [])])
             save()
             return {
               ticket: board.view(done.ticket),
               merged: true,
               commit: result.commit,
               head: git.headOf(integration),
-              lead: done.lead,
+              lead,
             }
           }
           const failed = board.transition(data, ticket.id, 'merge_fail', { actor, expectedRevision: current() })
@@ -787,9 +1037,9 @@ export function apply(ctx, config = {}) {
         }
       })
     }),
-    release: freshened((createMr = false, sessionId) => {
+    release: freshened((createMr = false, sessionId, epicId) => {
       const project = projectFor(sessionId)
-      const status = board.releaseStatus(data, sessionId)
+      const status = board.releaseStatus(data, sessionId, epicId)
       let head = null
       let log = []
       try {
@@ -838,6 +1088,24 @@ export function apply(ctx, config = {}) {
       const project = board.saveProject(data, settings)
       save()
       return { template: project, settings: { ...binding.project, boardFile: file }, locked: binding.locked }
+    }),
+    /** Read one epic document for the panel; `stale` reports hash drift instead of throwing. */
+    epicDoc: freshened(({ epicId, doc }) => {
+      const record = epic.getEpic(data, epicId)
+      const kind = docs.docKind(doc)
+      const ref = record[kind]
+      if (ref === null || ref === undefined) {
+        throw new board.BoardError('doc-missing', `epic ${record.id} has no ${kind} document yet`)
+      }
+      const content = docs.readDocFile(ref.path)
+      return {
+        content,
+        version: ref.version,
+        sha256: ref.sha256,
+        path: ref.path,
+        stale: docs.sha256(content) !== ref.sha256,
+        confirmedAt: ref.confirmedAt ?? null,
+      }
     }),
     panelPayload,
     boardSummaries,
@@ -953,6 +1221,15 @@ export function apply(ctx, config = {}) {
             ensureSessionProject(sessionId)
             save()
             send(response, 200, { binding: projectPayload(sessionId) })
+            return
+          }
+          if (request.method === 'GET' && pathname === '/omniagent/api/epic-doc') {
+            const epicId = searchParams.get('epicId') ?? searchParams.get('epic_id')
+            const doc = searchParams.get('doc')
+            if (epicId === null || doc === null) {
+              throw new board.BoardError('doc-invalid', 'epicId and doc are required')
+            }
+            send(response, 200, api.epicDoc({ epicId, doc }))
             return
           }
           if (request.method === 'GET' && pathname === '/omniagent/api/boards') {

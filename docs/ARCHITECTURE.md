@@ -50,7 +50,7 @@ DSH 里有两个容易和它混淆的现成能力，这里说清楚边界。
 | `ctx.sessions.refresh()` | 列表里还没有该子会话时刷新一次再解析 | `client.js` `openAgent()` |
 | `ctx.uiWorkspace.openSession(address)` | **点击开发者/验收者名字，跳到对应子智能体对话** | `client.js` `openAgent()` |
 | 客户端 locale 服务 | 面板与入口文案跟随界面语言（中/英） | `client.js` `ctx.locale.register()` |
-| 会话视图 HOC | 看板窄栏挂在 `conversation.hero.frame` 上，和对话并排 | `client.js` |
+| 会话面板分区 | 看板是官方 Session 面板的 section（`conversation.session.panel.section`），面板负责停靠、折叠和排序 | `client.js` |
 | bundle / agent preset 机制 | 安装、模式选择、只在该模式下暴露工具 | `cordis.patch.yml` |
 | Web 路由 | 面板数据接口 `/omniagent/api/*` | `service.js` `ctx.inject(['webServer'], …)` |
 
@@ -98,7 +98,7 @@ OmniAgent 需要的东西它不提供，而且是官方文档明确写出来的�
 
 为什么必须拆成两行：
 
-1. **工具必须在模式里**。否则 standard 会话也会看到 17 个 `feature_*` 工具，等于把流程泄漏到所有对话。
+1. **工具必须在模式里**。否则 standard 会话也会看到 25 个 `feature_*` 工具，等于把流程泄漏到所有对话。
 2. **面板必须在 Host 里**。看板要跨会话常驻；而且 DSH 的客户端模块扫描**只认包根行**，子路径行（如 `…/service`）不会被当作 client row。所以包根必须是 Host，工具只能放 `./tools` 子路径。
 
 两半在同一进程内用 `lib/runtime.js` 交接（Node 按真实路径缓存 ESM，两行拿到同一个对象）：
@@ -211,6 +211,20 @@ transition() 成功
 
 ---
 
+## 7.6 三文档任务包（Epic）
+
+在单工单流程之上，OmniAgent 还有可选的「任务包」层（设计见 [THREE-DOC-WORKFLOW.md](THREE-DOC-WORKFLOW.md)）：
+
+- **三份持久文档**：`<repo>/.omniagent/specs/<epicId>/{requirement,design,test}.md`，由 `lib/docs.js` 原子写并记录 `version` / `sha256`；工单建单时冻结快照，任何入口读取时校验哈希（`doc-modified`）。
+- **两道人工门禁**：需求先 `feature_requirement_confirm`；设计/测试文档和任务拆分先进入 `design_draft`，必须 `feature_design_confirm { verdict: 'confirm' }` 才创建任务工单并进入 `design_ready`。`design_draft` 期间可反复 `feature_epic_design` 修订（不建工单）；`design_ready` 后文档冻结（`epic-locked`）。
+- **任务 = 工单**：每个 task 生成一张工单，id 为 `${epic.id}-${task.id}`，带 `epicId/taskId/dependsOn/docs/taskRefs/docIds`；依赖未 `merged` 时 dispatch/claim 报 `dependencies-open`。
+- **三文档验收**：任务工单提交必带 `test_report`（覆盖 `testRefs`）；验收必带 `evidence` 且最新报告全 `pass`；打回可带 `doc_failures`。
+- **任务包状态机**：`requirement_draft → requirement_confirmed → design_draft → design_ready → done`，另有 `aborted`；最后一张任务工单 `merged` 后自动 `done` 并通知 lead。
+
+`lib/epic.js` 是任务包纯逻辑，`service.js` 在确认设计时才调用 `board.specify` 建单；面板对任务包与文档只读，确认在对话里通过 `ask_user` + 工具完成。
+
+---
+
 ## 8. 面板：一个对话一个看板 + 一个总览
 
 看板数据按**创建工单的会话**归属：
@@ -219,13 +233,18 @@ transition() 成功
 - 面板只请求自己会话的工单：`/omniagent/api/board?session=<id>`（请求来自子智能体时，Host 会反查到它所属的看板）；
 - 左侧栏多一个「看板总览」入口（`main` 页 + `sidebar.panellist` 图标），列出**所有有工单的会话**及数量，点一行跳到该对话。
 
-实现上是两个 slot 注册，模式与官方 `dsh-context` 一致：
+看板相关槽位与官方 `dsh-context` 的用法一致：
 
 ```js
 ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: TAB_ID, locale: NS, inject }, Overview))
 ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: TAB_ID, order: 40, label, locale: NS }, Icon))
-ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID, locale: NS, inject }, Board))
+ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
+  name: 'conversation.session.panel.section', id: TAB_ID, order: 50,
+  label: () => t('panel.title'), locale: NS,
+}, BoardSection))
 ```
+
+`BoardSection` 从 section 的标准 props 取 `sessionId` 与 `useSessions`，用 selector 读取会话的 `projectionValues.agentPreset`；只有 `omniagent` 会话才渲染 `Board`，其他预设返回 `null`，面板会自动隐藏空 section，也不会挂载轮询。`order: 50` 落在 Environment（0）和官方 Change requests（100）之间。
 
 总览数据来自 `/omniagent/api/boards`，会话标题从 `ctx.sessions.list` 快照解析。
 
@@ -281,9 +300,9 @@ POST /omniagent/api/continue { ticketId, sessionId }
 
 `feature_escalate` 的工具描述要求代理用**用户当前使用的语言**写 `question` 和 `options`（中文用户写中文），由测试锁定这条契约。
 
-- 看板只在**对话页内**（`conversation.hero.frame` 的 flex 分栏），右栏不再提供看板 tab；跨对话看整页用左侧面板列表的「看板总览」。
-- **对话页内常驻窄栏**（默认形态）：座位是 `conversation.hero.frame`——一个包住整个对话内容（视图区 + 输入区）的 HOC 层。它外面套一个 flex row：对话保持 `flex: 1`，看板拿一条固定 300px 的轨道，于是**中栏自己被压窄**，不是浮层、不是 `padding` 占位、也不是多出来的一层。容器宽度 < 720px 时不显示；右侧辅助对话标签还会通过 `[data-sidebar-chat]` 标记无条件排除，避免在辅助聊天里再嵌套一个看板。
-- 这个 HOC 在 root scope 中从 `ctx.sidebarRight.mounted` 获取当前在屏会话 ID，从 `ctx.sessions.list` 读取会话的预设，并订阅两者的变化。只有确认预设是 `omniagent` 时才挂载看板。空白起始页（`hero`）不显示看板。收起状态存在 `localStorage` 的 `omniagent.rail.collapsed`。
+- 看板是**DSH 官方 Session 面板**里的一个 section（`conversation.session.panel.section`，id `@omniagent/omni-agent/board`，order 50），不再自绘对话内的并排窄栏；官方面板负责停靠/浮层、宽度（300–360px）、标题、折叠和分区拖拽排序。右栏不再提供看板 tab；跨对话看整页用左侧面板列表的「看板总览」。
+- section 从标准 props 拿 `sessionId` 和 `useSessions`，用 selector 读取会话的 `projectionValues.agentPreset`；只有 `omniagent` 才渲染看板，其他预设返回 `null`（面板自动隐藏空 section），不挂载轮询。不再注册 `conversation.hero.frame`，也不再使用 `localStorage` 的 `omniagent.rail.collapsed`。
+- 看板不再自绘标题和折叠按钮；顶部概要卡内的工具栏保留合并计数、辅助对话和刷新。滚动容器是官方 Session 面板，`Board` 根节点不设 `height: 100%` 或内层 `overflow: auto`。
 - 3 秒轮询 `/omniagent/api/board`；决策 `POST /omniagent/api/decide`。
 - 只接受 loopback 来源（`127.0.0.1` / `::1`），但不是鉴权的——本机任何进程都能调用。
 - 按阶段分组；顶部是「待你处理」区（选项按钮 + 自由输入 + 终止）。
@@ -402,10 +421,10 @@ feature_config role=reviewer  prompt="..."
 
 ```bash
 cd ~/project/cloudomni/dsh-omni-agent
-npm test        # 56 项
+npm test        # 66 项
 ```
 
-覆盖：状态迁移与 CAS、角色校验、打回重开、通知投递与失败降级、Git 合并与冲突回滚、**工单按会话隔离与总览接口**、**继续接口**、**辅助对话：只复制上下文、不发消息、不压缩**、**会话行标记**、时间显示、中英文案、工单行按钮 → `subagentAddress` → `openSession` 的跳转路径、以及总览行 → 打开对应会话。
+覆盖：状态迁移与 CAS、角色校验、打回重开、通知投递与失败降级、Git 合并与冲突回滚、**工单按会话隔离与总览接口**、**继续接口**、**辅助对话：只复制上下文、不发消息、不压缩**、**会话行标记**、时间显示、中英文案、工单行按钮 → `subagentAddress` → `openSession` 的跳转路径、总览行 → 打开对应会话，以及三文档任务包（文档哈希/条目 id、设计确认门禁、任务依赖、测试报告/三文档验收、任务包卡片）。
 
 在线检查：
 

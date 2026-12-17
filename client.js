@@ -63,7 +63,30 @@ window.__ModuleLoader__.load({
       'ticket.continue': '继续',
       'ticket.continueHint': '让下一步该动的角色继续（活着唤醒，没了重启）',
       'panel.auxiliary': '辅助对话',
-      'rail.collapse': '收起看板栏', 'rail.expand': 'OmniAgent 看板',
+      'epic.title': '需求 / 设计 / 测试工作包',
+      'epic.open': '查看文档',
+      'epic.close': '收起文档',
+      'epic.loadingDoc': '正在读取文档…',
+      'epic.docError': '无法读取文档',
+      'epic.stale': '文档内容与已确认版本不一致（外部修改）；请让主代理重新设计或恢复原文。',
+      'epic.requirement': '需求', 'epic.design': '设计', 'epic.test': '测试',
+      'epic.noDoc': '尚未生成',
+      'epic.tasks': '任务',
+      'epic.dependsOn': '依赖',
+      'epic.blockedBy': '等待',
+      'epic.noDepends': '无',
+      'epic.warnings': '提示',
+      'epic.confirmHint': '文档确认在对话中由主代理完成；确认前不会创建任务工单。',
+      'epic.status.requirement_draft': '需求草稿',
+      'epic.status.requirement_confirmed': '需求已确认',
+      'epic.status.design_draft': '设计待确认',
+      'epic.status.design_ready': '设计已确认',
+      'epic.status.done': '已完成',
+      'epic.status.aborted': '已终止',
+      'epic.warning.uncovered-requirement': '需求项未被任务覆盖：{ref}',
+      'epic.warning.uncovered-design': '设计项未被任务覆盖：{ref}',
+      'epic.warning.uncovered-test': '测试项未被任务覆盖：{ref}',
+      'epic.warning.overlapping-scope': '并行任务文件范围重叠：{tasks}',
       'panel.auxiliaryHint': '给当前对话 fork 一个子代理（继承完整上下文），开在右栏边上；可以边聊边问，它默认不改工单状态。',
       'aux.title': '辅助对话（子代理）',
       'aux.open': '打开',
@@ -184,7 +207,30 @@ window.__ModuleLoader__.load({
       'ticket.continue': 'Continue',
       'ticket.continueHint': 'Let the agent that should act next continue: wake it, or start it again',
       'panel.auxiliary': 'Auxiliary chat',
-      'rail.collapse': 'Collapse the board rail', 'rail.expand': 'OmniAgent board',
+      'epic.title': 'Requirement / design / test packages',
+      'epic.open': 'View documents',
+      'epic.close': 'Hide documents',
+      'epic.loadingDoc': 'Reading document…',
+      'epic.docError': 'Could not read the document',
+      'epic.stale': 'The document on disk no longer matches the confirmed version; ask the lead to redesign or restore it.',
+      'epic.requirement': 'Requirement', 'epic.design': 'Design', 'epic.test': 'Test',
+      'epic.noDoc': 'Not written yet',
+      'epic.tasks': 'Tasks',
+      'epic.dependsOn': 'Depends on',
+      'epic.blockedBy': 'Waiting for',
+      'epic.noDepends': 'none',
+      'epic.warnings': 'Warnings',
+      'epic.confirmHint': 'Document confirmation happens in chat with the lead; no task ticket exists before confirmation.',
+      'epic.status.requirement_draft': 'Requirement draft',
+      'epic.status.requirement_confirmed': 'Requirement confirmed',
+      'epic.status.design_draft': 'Design draft',
+      'epic.status.design_ready': 'Design confirmed',
+      'epic.status.done': 'Done',
+      'epic.status.aborted': 'Aborted',
+      'epic.warning.uncovered-requirement': 'Requirement item not covered by a task: {ref}',
+      'epic.warning.uncovered-design': 'Design item not covered by a task: {ref}',
+      'epic.warning.uncovered-test': 'Test item not covered by a task: {ref}',
+      'epic.warning.overlapping-scope': 'Parallel tasks overlap in files: {tasks}',
       'panel.auxiliaryHint': 'Fork a helper subagent of this conversation beside the chat; it inherits the full context and leaves the board alone.',
       'aux.title': 'Auxiliary chats',
       'aux.open': 'Open',
@@ -724,7 +770,104 @@ window.__ModuleLoader__.load({
       ? `${API}/board`
       : `${API}/board?session=${encodeURIComponent(sessionId)}`
 
-    function Board({ t, sessionId, openAgent = () => {}, openTeam = () => {}, continueTicket = async () => {}, mergeTicket = async () => {}, openAuxiliary = async () => {}, openAuxiliaryRow = () => {}, onCollapse = null }) {
+    const EPIC_TONE = {
+      requirement_draft: '#d97706',
+      requirement_confirmed: '#2563eb',
+      design_draft: '#d97706',
+      design_ready: '#7c3aed',
+      done: '#059669',
+      aborted: '#6b7280',
+    }
+    const EPIC_DOCS = ['requirement', 'design', 'test']
+    const epicDocUrl = (epicId, doc) => `${API}/epic-doc?epicId=${encodeURIComponent(epicId)}&doc=${encodeURIComponent(doc)}`
+
+    /** One three-document work package: status, document viewer, and task dependency table. */
+    function EpicCard({ epic, t }) {
+      const [openDoc, setOpenDoc] = React.useState(null)
+      const [docState, setDocState] = React.useState({ loading: false })
+      const available = { requirement: epic.requirement, design: epic.design, test: epic.test }
+      const showDoc = async (kind) => {
+        if (openDoc === kind) {
+          setOpenDoc(null)
+          setDocState({ loading: false })
+          return
+        }
+        setOpenDoc(kind)
+        setDocState({ loading: true })
+        try {
+          const response = await fetch(epicDocUrl(epic.id, kind))
+          const payload = await response.json()
+          if (!response.ok) throw new Error(payload.message ?? payload.error ?? 'error')
+          setDocState({ loading: false, content: payload.content, stale: payload.stale, version: payload.version })
+        } catch (error) {
+          setDocState({ loading: false, error: String(error?.message ?? error) })
+        }
+      }
+      const warningText = (warning) => {
+        if (warning.code === 'overlapping-scope') {
+          return t('epic.warning.overlapping-scope', { tasks: (warning.tasks ?? []).join(', ') })
+        }
+        return t(`epic.warning.${warning.code}`, { ref: warning.ref ?? '' })
+      }
+      const tasks = epic.tasks ?? []
+      const tone = EPIC_TONE[epic.status] ?? '#6b7280'
+      return h('section', { style: card, 'data-epic': epic.id },
+        h('div', { style: cardHead },
+          h(Dot, { tone }),
+          h('span', { style: { ...headline, flex: 1, overflowWrap: 'anywhere' } }, epic.title),
+          h('span', { style: { ...badge(tone), fontVariantNumeric: 'tabular-nums' } }, t(`epic.status.${epic.status}`)),
+          h('span', { style: { ...muted, fontSize: 10 } }, `v${epic.revision}`)),
+        h('div', { style: cardBody },
+          epic.status === 'requirement_draft' || epic.status === 'design_draft'
+            ? h('div', { style: { ...muted, fontSize: 10, lineHeight: 1.4 } }, t('epic.confirmHint'))
+            : null,
+          h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap' } },
+            ...EPIC_DOCS.map((kind) => {
+              const ref = available[kind]
+              return h('button', {
+                key: kind,
+                type: 'button',
+                'data-epic-doc': `${epic.id}:${kind}`,
+                disabled: ref === null || ref === undefined,
+                style: { ...ghost, border: `1px solid ${css.border}`, padding: '1px 7px', fontSize: 10, opacity: ref ? 1 : 0.55 },
+                onClick: () => { if (ref) showDoc(kind) },
+              }, `${t(`epic.${kind}`)}${ref ? ` · v${ref.version}` : ` · ${t('epic.noDoc')}`}`)
+            })),
+          openDoc === null ? null : h('div', {
+            'data-epic-doc-body': `${epic.id}:${openDoc}`,
+            style: { border: `1px solid ${css.border}`, borderRadius: 8, padding: '6px 8px', background: css.layer2 },
+          },
+            docState.loading ? h('div', { style: { ...muted, fontSize: 10 } }, t('epic.loadingDoc')) : null,
+            docState.error ? h('div', { style: { color: TONE.changes_requested, fontSize: 10 } }, `${t('epic.docError')}: ${docState.error}`) : null,
+            docState.stale ? h('div', { style: { color: TONE.awaiting_human, fontSize: 10, marginBottom: 4 } }, t('epic.stale')) : null,
+            docState.content !== undefined
+              ? h('pre', { style: { ...mono, margin: 0, whiteSpace: 'pre-wrap', fontSize: 10, maxHeight: 220, overflow: 'auto' } }, docState.content)
+              : null),
+          tasks.length === 0 ? null : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+            h('div', { style: { ...muted, fontSize: 10 } }, `${t('epic.tasks')} (${tasks.length})`),
+            ...tasks.map((task) => h('div', {
+              key: task.id,
+              'data-epic-task': task.id,
+              style: { display: 'flex', flexDirection: 'column', gap: 1, fontSize: 10.5, paddingLeft: 4, borderLeft: `2px solid ${css.border}` },
+            },
+              h('div', { style: { display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' } },
+                h('strong', { style: { ...mono, fontSize: 10.5 } }, task.id),
+                h('span', { style: { ...muted, fontSize: 10 } }, task.ticketId),
+                task.ticketPhase ? h('span', { style: badge(TONE[task.ticketPhase] ?? '#6b7280') }, t(`phase.${task.ticketPhase}`)) : null),
+              h('div', { style: { overflowWrap: 'anywhere' } }, task.title),
+              h('div', { style: { ...muted, fontSize: 9.5 } },
+                `${t('epic.dependsOn')}: ${(task.dependsOn ?? []).join(', ') || t('epic.noDepends')}`
+                + ((task.blockedBy ?? []).length > 0
+                  ? ` · ${t('epic.blockedBy')}: ${task.blockedBy.map((b) => `${b.taskId}${b.phase ? ` (${b.phase})` : ''}`).join(', ')}`
+                  : '')))),
+          (epic.warnings ?? []).length === 0 ? null : h('div', { style: { ...muted, fontSize: 10 } },
+            h('div', null, t('epic.warnings')),
+            ...epic.warnings.map((warning, index) => h('div', { key: index }, `· ${warningText(warning)}`)))),
+          h('div', { style: { ...muted, fontSize: 9.5 } }, formatTime(epic.updatedAt)))
+      )
+    }
+
+    function Board({ t, sessionId, openAgent = () => {}, openTeam = () => {}, continueTicket = async () => {}, mergeTicket = async () => {}, openAuxiliary = async () => {}, openAuxiliaryRow = () => {} }) {
       const [state, setState] = React.useState({ loading: true })
       const [error, setError] = React.useState(null)
       const load = React.useCallback(async () => {
@@ -749,6 +892,7 @@ window.__ModuleLoader__.load({
       }, [load])
 
       const tickets = state.tickets ?? []
+      const epics = state.epics ?? []
       const human = state.human ?? []
       const release = state.release ?? { ready: false, merged: 0, total: 0 }
       const merged = release.merged ?? 0
@@ -773,20 +917,19 @@ window.__ModuleLoader__.load({
 
       return h('div', {
         style: {
-          display: 'flex', flexDirection: 'column', height: '100%', overflow: 'auto',
-          padding: '10px 10px 18px', fontSize: 12, lineHeight: 1.45, color: css.text,
+          display: 'flex', flexDirection: 'column',
+          padding: '2px 0 6px', fontSize: 12, lineHeight: 1.45, color: css.text,
         },
       },
       h('section', { style: card, 'data-board-summary': '' },
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7, padding: '9px 10px' } },
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-            h('strong', { style: { fontSize: 12.5, letterSpacing: 0.2 } }, t('panel.title')),
+          h('div', {
+            role: 'toolbar', 'aria-label': t('panel.title'),
+            style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 10.5, color: css.subtle },
+          },
+            h('span', null, `${t('panel.mergedCount')} ${ready ? `${merged}/${total}` : '—'}`),
+            canPrepareMr ? h('span', { style: badge(TONE.merged) }, t('panel.readyForMr')) : null,
             h('span', { style: { flex: 1 } }),
-            onCollapse === null ? null : h('button', {
-              type: 'button', 'data-rail-collapse': '', title: t('rail.collapse'), 'aria-label': t('rail.collapse'),
-              style: { ...ghost, padding: '1px 5px', fontSize: 12 },
-              onClick: onCollapse,
-            }, '▸'),
             h('button', {
               type: 'button', 'data-open-auxiliary': '', title: t('panel.auxiliaryHint'),
               style: { ...ghost, border: `1px solid ${css.border}`, borderRadius: 999, padding: '1px 8px', fontSize: 10 },
@@ -809,9 +952,6 @@ window.__ModuleLoader__.load({
           }, h('span', { style: { ...muted, fontSize: 10 } }, t('projects.heroLabel')),
           h('strong', { style: { minWidth: 0, overflowWrap: 'anywhere' } }, state.team.name),
           h('span', { 'aria-hidden': true }, '↗')) : null,
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 10.5, color: css.subtle } },
-            h('span', null, `${t('panel.mergedCount')} ${ready ? `${merged}/${total}` : '—'}`),
-            canPrepareMr ? h('span', { style: badge(TONE.merged) }, t('panel.readyForMr')) : null),
           ready ? h(Meter, { value: merged, total, tone: TONE.merged }) : null,
           ready && slices.length > 0 ? h(Distribution, { slices }) : null,
           ready ? h(Stats, { items: [
@@ -829,7 +969,9 @@ window.__ModuleLoader__.load({
         : null,
       human.length === 0 ? null : h(Section, { title: t('human.title'), count: human.length, tone: TONE.awaiting_human },
         ...human.map((item) => h(HumanCard, { key: item.id, item, onDone: load, t, sessionId }))),
-      groups.length === 0 && state.loading !== true && error === null
+      epics.length === 0 ? null : h(Section, { title: t('epic.title'), count: epics.length, tone: '#7c3aed' },
+        ...epics.map((epic) => h(EpicCard, { key: epic.id, epic, t }))),
+      groups.length === 0 && epics.length === 0 && state.loading !== true && error === null
         ? h('div', { style: { ...muted, fontSize: 11, marginBottom: 8 } }, t('panel.empty'))
         : null,
       ...groups.map((group) => h(PhaseCard, {
@@ -1398,100 +1540,6 @@ window.__ModuleLoader__.load({
     }
 
 
-    // ---------- in-conversation rail ----------
-    // `conversation.hero.frame` is an HOC layer around the whole conversation
-    // content (views + composer). Wrapping it in a flex row splits the middle
-    // column itself: the conversation keeps `flex: 1`, the board gets a fixed
-    // track. No overlay, no fixed positioning, no padding hacks — the column
-    // simply gets narrower, which is exactly what the user asked for.
-    const RAIL_WIDTH = 300
-    const RAIL_COLLAPSED = 30
-    const RAIL_MIN_HOST = 720
-    const RAIL_KEY = 'omniagent.rail.collapsed'
-
-    const readRailCollapsed = () => {
-      try {
-        return window.localStorage.getItem(RAIL_KEY) === 'collapsed'
-      } catch {
-        return false
-      }
-    }
-    const writeRailCollapsed = (collapsed) => {
-      try {
-        window.localStorage.setItem(RAIL_KEY, collapsed ? 'collapsed' : 'open')
-      } catch { /* private mode keeps the in-memory state only */ }
-    }
-
-    /**
-     * The board rail beside a conversation: a flex sibling of the conversation
-     * content inside the middle column. It stays off in the blank home, without
-     * a Session, and in containers too narrow to hold both.
-     */
-    function RailFrame({ hero, children, t, readOmniSession, subscribeConversation, actions }) {
-      const sessionId = React.useSyncExternalStore(subscribeConversation, readOmniSession, readOmniSession)
-      const [host, setHost] = React.useState(null)
-      const [wide, setWide] = React.useState(true)
-      const [collapsed, setCollapsed] = React.useState(readRailCollapsed)
-
-      React.useEffect(() => {
-        if (host === null || typeof ResizeObserver !== 'function') return undefined
-        const measure = () => setWide(host.getBoundingClientRect().width >= RAIL_MIN_HOST)
-        measure()
-        const observer = new ResizeObserver(measure)
-        observer.observe(host)
-        return () => observer.disconnect()
-      }, [host])
-
-      // The frame slot wraps embedded conversations too. Exclude the right-pane
-      // subagent chat, then fail closed unless this screen's Session is OmniAgent.
-      const show = hero !== true && sessionId !== undefined && host !== null
-        && host.closest('[data-sidebar-chat]') === null && wide
-      const railStyle = {
-        flex: 'none',
-        width: collapsed ? RAIL_COLLAPSED : RAIL_WIDTH,
-        display: 'flex',
-        flexDirection: 'column',
-        minHeight: 0,
-        borderLeft: `1px solid ${css.border}`,
-        background: 'var(--dsw-alias-bg-base, #ffffff)',
-        overflow: 'hidden',
-      }
-
-      return h('div', {
-        ref: setHost,
-        style: { display: 'flex', flex: 1, minWidth: 0, minHeight: 0 },
-      },
-      h('div', {
-        style: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 },
-      }, children),
-      show === false ? null : h('div', { 'data-omniagent-rail': collapsed ? 'collapsed' : 'open', style: railStyle },
-        collapsed
-          ? h('button', {
-            type: 'button',
-            'data-rail-expand': '',
-            title: t('rail.expand'),
-            'aria-label': t('rail.expand'),
-            onClick: () => { setCollapsed(false); writeRailCollapsed(false) },
-            style: {
-              flex: 1, border: 0, cursor: 'pointer', background: 'transparent', color: css.subtle,
-              fontSize: 10.5, letterSpacing: 0.5, writingMode: 'vertical-rl',
-            },
-          }, `${t('rail.expand')} ◂`)
-          : h('div', { style: { flex: 1, minHeight: 0 } },
-            h(Board, {
-              key: sessionId,
-              t,
-              sessionId,
-              openAgent: actions.openAgent,
-              openTeam: actions.openTeam,
-              continueTicket: (ticketId) => actions.continueTicket(ticketId, sessionId),
-              mergeTicket: (ticketId) => actions.mergeTicket(ticketId, sessionId),
-              openAuxiliary: () => actions.openAuxiliary(sessionId),
-              openAuxiliaryRow: actions.openAuxiliaryRow,
-              onCollapse: () => { setCollapsed(true); writeRailCollapsed(true) },
-            }))))
-    }
-
     /**
      * Open an auxiliary conversation: a fork child of the live conversation, so
      * it is addressed as a subagent chat and opens beside the chat in a pane.
@@ -1703,36 +1751,32 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
           name: 'conversation.session.header.actions', id: PROJECT_PANEL_ID, order: 40, locale: NS,
         }, OmniProjectBadge))
-        // The rail is the everyday surface: it wraps the conversation content and
-        // sits beside it inside the middle column. That layer is root-scoped and
-        // receives no Session prop, so it asks the right Sidebar which Session is
-        // on screen.
-        const railProps = {
-          readOmniSession: () => {
-            const sessionId = ctx.sidebarRight.mounted.getSnapshot()
-            const preset = ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.agentPreset
-            return preset === 'omniagent' ? sessionId : undefined
-          },
-          subscribeConversation: (listener) => {
-            const unsubscribeMount = ctx.sidebarRight.mounted.subscribe(listener)
-            const unsubscribeSessions = ctx.sessions.list.subscribe(listener)
-            return () => { unsubscribeMount(); unsubscribeSessions() }
-          },
-          actions: {
+        // Official Session panel section: the panel owns the docked/overlay seat,
+        // the section title, the collapse control and section ordering. Only
+        // OmniAgent sessions get content; other presets return null so the panel
+        // hides the section without mounting the polling board.
+        const BoardSection = ({ sessionId, useSessions }) => {
+          const preset = useSessions((state) => state.byId[sessionId]?.projectionValues?.agentPreset)
+          if (sessionId === undefined || preset !== 'omniagent') return null
+          return h(Board, {
+            key: sessionId,
+            t,
+            sessionId,
             openAgent,
             openTeam,
-            continueTicket,
-            mergeTicket,
-            openAuxiliary: copyAuxiliary,
+            continueTicket: (ticketId) => continueTicket(ticketId, sessionId),
+            mergeTicket: (ticketId) => mergeTicket(ticketId, sessionId),
+            openAuxiliary: () => copyAuxiliary(sessionId),
             openAuxiliaryRow: (childId) => openAuxiliaryChat(ctx, childId),
-          },
+          })
         }
-        const RailLayer = (layerProps) => h(RailFrame, { ...layerProps, t, ...railProps })
-        ctx.slots.inject('conversation.hero.frame', () => ctx.slots.register({
-          name: 'conversation.hero.frame',
-          id: `${TAB_ID}/rail`,
+        ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
+          name: 'conversation.session.panel.section',
+          id: TAB_ID,
           order: 50,
-        }, RailLayer))
+          label: () => t('panel.title'),
+          locale: NS,
+        }, BoardSection))
       },
     }
   },

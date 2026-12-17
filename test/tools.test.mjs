@@ -813,3 +813,265 @@ test('the board defaults to $DSH_HOME/omniagent/board.json', () => {
     rmSync(dshHome, { recursive: true, force: true })
   }
 })
+
+/** Assert a tool call fails with one stable board error code. */
+async function rejectsCode(run, code) {
+  await assert.rejects(run, (error) => {
+    assert.equal(error.code, code, String(error.message))
+    return true
+  })
+}
+
+test('three-document workflow waits for design confirmation, then merges task tickets into a done epic', async () => {
+  const { root, repo } = makeRepo()
+  const harness = fakeCtx()
+  applyBoard(harness.ctx, {
+    repo,
+    baseBranch: 'main',
+    integrationBranch: 'develop',
+    worktreeRoot: join(root, 'wt'),
+    boardFile: join(root, 'board.json'),
+  })
+  applyTools(harness.ctx)
+  const requirement = '## R1 CSV parser\nParse rows into cells.\n'
+  const design = '## D1 Parser\nTokenise cells.\n\n## D2 Export\nWrite the CSV file.\n'
+  const test = '## T1 Parser test\nRound-trip a row.\n\n## T2 Export test\nCheck the exported bytes.\n'
+  const tasks = [
+    {
+      id: 'parser', title: 'CSV parser', acceptance: ['parses a row'],
+      requirement_refs: ['R1'], design_refs: ['D1'], test_refs: ['T1'],
+    },
+    {
+      id: 'export', title: 'CSV export', acceptance: ['exports a row'], depends_on: ['parser'],
+      requirement_refs: ['R1'], design_refs: ['D2'], test_refs: ['T2'],
+    },
+  ]
+  try {
+    const created = await harness.call('feature_epic_create', { title: 'CSV export', requirement }, LEAD)
+    const epicId = created.epic.id
+    assert.equal(epicId, 'csv-export')
+    assert.equal(created.epic.status, 'requirement_draft')
+    const listed = await harness.call('feature_epic_list', {}, LEAD)
+    assert.equal(listed.count, 1)
+    const loaded = await harness.call('feature_epic_get', { epic_id: epicId, include_docs: true }, LEAD)
+    assert.match(loaded.documents.requirement, /R1 CSV parser/)
+    assert.equal(loaded.documents.design, null)
+
+    await rejectsCode(() => harness.call('feature_epic_design', {
+      epic_id: epicId, expected_revision: created.epic.revision, design, test, tasks,
+    }, LEAD), 'epic-not-confirmed')
+
+    const requirementConfirmed = await harness.call('feature_requirement_confirm', {
+      epic_id: epicId, expected_revision: created.epic.revision, verdict: 'confirm', answer: '需求确认',
+    }, LEAD)
+    assert.equal(requirementConfirmed.epic.status, 'requirement_confirmed')
+    const designed = await harness.call('feature_epic_design', {
+      epic_id: epicId, expected_revision: requirementConfirmed.epic.revision, design, test, tasks,
+    }, LEAD)
+    assert.equal(designed.epic.status, 'design_draft')
+    assert.equal(designed.epic.tickets.length, 0)
+    assert.deepEqual(designed.warnings, [])
+    assert.equal((await harness.call('feature_list', {}, LEAD)).count, 0, 'design draft creates no tickets')
+
+    const designChanged = await harness.call('feature_design_confirm', {
+      epic_id: epicId, expected_revision: designed.epic.revision, verdict: 'changes', answer: '请补充导出的细节',
+    }, LEAD)
+    assert.equal(designChanged.epic.status, 'design_draft')
+    assert.equal(designChanged.epic.tickets.length, 0)
+    assert.equal((await harness.call('feature_list', {}, LEAD)).count, 0)
+
+    const revised = await harness.call('feature_epic_design', {
+      epic_id: epicId,
+      expected_revision: designChanged.epic.revision,
+      design: `${design}\nRevision after user feedback.\n`,
+      test,
+      tasks,
+    }, LEAD)
+    assert.equal(revised.epic.status, 'design_draft')
+    assert.equal(revised.epic.design.version, 2)
+
+    const confirmed = await harness.call('feature_design_confirm', {
+      epic_id: epicId, expected_revision: revised.epic.revision, verdict: 'confirm', answer: '设计确认',
+    }, LEAD)
+    assert.equal(confirmed.epic.status, 'design_ready')
+    assert.deepEqual(confirmed.tickets.map((ticket) => ticket.id), ['csv-export-parser', 'csv-export-export'])
+    assert.deepEqual(confirmed.tickets[0].dependsOn, [])
+    assert.deepEqual(confirmed.tickets[1].dependsOn, ['parser'])
+    assert.equal(confirmed.tickets[0].epicId, epicId)
+    assert.equal(confirmed.tickets[0].taskId, 'parser')
+    assert.equal(confirmed.tickets[0].docs.design.sha256, revised.epic.design.sha256)
+    assert.equal((await harness.call('feature_list', { epic_id: epicId }, LEAD)).count, 2)
+
+    await rejectsCode(
+      () => harness.call('feature_dispatch', { ticket_id: 'csv-export-export' }, LEAD),
+      'dependencies-open',
+    )
+
+    const dispatched = await harness.call('feature_dispatch', { ticket_id: 'csv-export-parser' }, LEAD)
+    assert.equal(dispatched.ticket.phase, 'developing')
+    assert.match(harness.spawned.at(-1).prompt[0].text, /Documents \(read all three/)
+    const owner = { id: dispatched.agent.sessionId, name: dispatched.agent.name }
+    writeFileSync(join(dispatched.ticket.worktree, 'parser.txt'), 'parser\n')
+
+    await rejectsCode(() => harness.call('feature_submit', {
+      ticket_id: 'csv-export-parser', expected_revision: dispatched.ticket.revision,
+      summary: 'parsed rows', self_test: 'node --test test/parser',
+    }, owner), 'test-report-required')
+
+    const submitted = await harness.call('feature_submit', {
+      ticket_id: 'csv-export-parser', expected_revision: dispatched.ticket.revision,
+      summary: 'parsed rows', self_test: 'node --test test/parser',
+      test_report: [{ id: 'T1', result: 'pass', evidence: 'round-trip test passed' }],
+    }, owner)
+    assert.equal(submitted.ticket.phase, 'review_pending')
+    assert.match(harness.spawned.at(-1).prompt[0].text, /feature_accept also needs evidence/)
+
+    const designPath = dispatched.ticket.docs.design.path
+    const originalDesign = readFileSync(designPath, 'utf8')
+    writeFileSync(designPath, `${originalDesign}\nmanual edit\n`)
+    await rejectsCode(() => harness.call('feature_get', { ticket_id: 'csv-export-parser' }, LEAD), 'doc-modified')
+    writeFileSync(designPath, originalDesign)
+
+    await rejectsCode(() => harness.call('feature_accept', {
+      ticket_id: 'csv-export-parser', expected_revision: submitted.ticket.revision,
+    }, LEAD), 'accept-evidence-required')
+    const accepted = await harness.call('feature_accept', {
+      ticket_id: 'csv-export-parser', expected_revision: submitted.ticket.revision,
+      evidence: 'R1 parsed; D1 tokeniser implemented; T1 round-trip passed.',
+    }, LEAD)
+    assert.equal(accepted.ticket.phase, 'accepted')
+    assert.match(accepted.ticket.acceptanceEvidence.evidence, /T1 round-trip passed/)
+
+    const merged = await harness.call('feature_merge', {
+      ticket_id: 'csv-export-parser', expected_revision: accepted.ticket.revision,
+    }, LEAD)
+    assert.equal(merged.merged, true)
+    assert.equal((await harness.call('feature_epic_get', { epic_id: epicId }, LEAD)).epic.status, 'design_ready')
+
+    const unblocked = await harness.call('feature_get', { ticket_id: 'csv-export-export' }, LEAD)
+    assert.deepEqual(unblocked.epic.blockedBy, [])
+    const dispatchedExport = await harness.call('feature_dispatch', { ticket_id: 'csv-export-export' }, LEAD)
+    writeFileSync(join(dispatchedExport.ticket.worktree, 'export.txt'), 'a,b\n')
+    const exportOwner = { id: dispatchedExport.agent.sessionId, name: dispatchedExport.agent.name }
+    const submittedExport = await harness.call('feature_submit', {
+      ticket_id: 'csv-export-export', expected_revision: dispatchedExport.ticket.revision,
+      summary: 'exported rows', self_test: 'node --test test/export',
+      test_report: [{ id: 'T2', result: 'pass', evidence: 'bytes matched' }],
+    }, exportOwner)
+    const acceptedExport = await harness.call('feature_accept', {
+      ticket_id: 'csv-export-export', expected_revision: submittedExport.ticket.revision,
+      evidence: 'R1 exported; D2 file writer implemented; T2 bytes matched.',
+    }, LEAD)
+    const mergedExport = await harness.call('feature_merge', {
+      ticket_id: 'csv-export-export', expected_revision: acceptedExport.ticket.revision,
+    }, LEAD)
+    assert.equal(mergedExport.merged, true)
+    assert.match(mergedExport.lead.join(' '), /is done/)
+    const done = await harness.call('feature_epic_get', { epic_id: epicId }, LEAD)
+    assert.equal(done.epic.status, 'done')
+    assert.deepEqual((await harness.call('feature_epic_list', { status: 'done' }, LEAD)).epics.map((row) => row.id), [epicId])
+  } finally {
+    harness.dispose()
+  }
+})
+
+test('requirement changes reopen the draft, and aborting an epic closes its task tickets', async () => {
+  const { root, repo } = makeRepo()
+  const harness = fakeCtx()
+  applyBoard(harness.ctx, {
+    repo,
+    baseBranch: 'main',
+    integrationBranch: 'develop',
+    worktreeRoot: join(root, 'wt'),
+    boardFile: join(root, 'board.json'),
+  })
+  applyTools(harness.ctx)
+  try {
+    const created = await harness.call('feature_epic_create', {
+      title: 'Gate test', requirement: '## R1 Thing\nDo the thing.\n',
+    }, LEAD)
+    const epicId = created.epic.id
+    const changed = await harness.call('feature_requirement_confirm', {
+      epic_id: epicId, expected_revision: created.epic.revision, verdict: 'changes', answer: '需求还要改',
+    }, LEAD)
+    assert.equal(changed.epic.status, 'requirement_draft')
+    const updated = await harness.call('feature_requirement_update', {
+      epic_id: epicId, expected_revision: changed.epic.revision,
+      requirement: '## R1 Thing\nDo the thing better.\n',
+    }, LEAD)
+    assert.equal(updated.epic.requirement.version, 2)
+    const confirmed = await harness.call('feature_requirement_confirm', {
+      epic_id: epicId, expected_revision: updated.epic.revision, verdict: 'confirm', answer: '需求确认',
+    }, LEAD)
+    const designed = await harness.call('feature_epic_design', {
+      epic_id: epicId, expected_revision: confirmed.epic.revision,
+      design: '## D1 Thing\nDesign the thing.\n',
+      test: '## T1 Thing\nTest the thing.\n',
+      tasks: [{
+        id: 'thing', title: 'Thing', acceptance: ['thing works'],
+        requirement_refs: ['R1'], design_refs: ['D1'], test_refs: ['T1'],
+      }],
+    }, LEAD)
+    const ready = await harness.call('feature_design_confirm', {
+      epic_id: epicId, expected_revision: designed.epic.revision, verdict: 'confirm', answer: '设计确认',
+    }, LEAD)
+    const ticketId = ready.tickets[0].id
+    const aborted = await harness.call('feature_epic_abort', {
+      epic_id: epicId, expected_revision: ready.epic.revision, reason: 'superseded',
+    }, LEAD)
+    assert.equal(aborted.epic.status, 'aborted')
+    assert.equal(aborted.epic.abortReason, 'superseded')
+    assert.equal(aborted.tickets[0].phase, 'aborted')
+    const ticket = await harness.call('feature_get', { ticket_id: ticketId }, LEAD)
+    assert.equal(ticket.phase, 'aborted')
+  } finally {
+    harness.dispose()
+  }
+})
+
+test('the panel epic-doc endpoint serves a document and flags stale content', async () => {
+  const { root, repo } = makeRepo()
+  const harness = fakeCtx()
+  applyBoard(harness.ctx, {
+    repo,
+    baseBranch: 'main',
+    integrationBranch: 'develop',
+    worktreeRoot: join(root, 'wt'),
+    boardFile: join(root, 'board.json'),
+  })
+  applyTools(harness.ctx)
+  try {
+    const created = await harness.call('feature_epic_create', {
+      title: 'Doc endpoint', requirement: '## R1 Thing\nDo the thing.\n',
+    }, LEAD)
+    const epicId = created.epic.id
+    const confirmed = await harness.call('feature_requirement_confirm', {
+      epic_id: epicId, expected_revision: created.epic.revision, verdict: 'confirm', answer: '需求确认',
+    }, LEAD)
+    await harness.call('feature_epic_design', {
+      epic_id: epicId, expected_revision: confirmed.epic.revision,
+      design: '## D1 Thing\nDesign the thing.\n',
+      test: '## T1 Thing\nTest the thing.\n',
+      tasks: [{
+        id: 'thing', title: 'Thing', acceptance: ['thing works'],
+        requirement_refs: ['R1'], design_refs: ['D1'], test_refs: ['T1'],
+      }],
+    }, LEAD)
+    const handler = harness.routes[0].handler
+    const request = async (url) => {
+      let body = ''
+      const res = { writeHead: () => {}, end: (chunk) => { body = chunk } }
+      await handler({ method: 'GET', url, socket: { remoteAddress: '127.0.0.1' } }, res)
+      return JSON.parse(body)
+    }
+    const doc = await request(`/omniagent/api/epic-doc?epicId=${epicId}&doc=design`)
+    assert.match(doc.content, /D1 Thing/)
+    assert.equal(doc.version, 1)
+    assert.equal(doc.stale, false)
+    writeFileSync(doc.path, `${doc.content}\nmanual edit\n`)
+    const stale = await request(`/omniagent/api/epic-doc?epicId=${epicId}&doc=design`)
+    assert.equal(stale.stale, true)
+  } finally {
+    harness.dispose()
+  }
+})

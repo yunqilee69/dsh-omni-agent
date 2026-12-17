@@ -1,5 +1,5 @@
 /**
- * Client-module regression tests for the conversation rail and sidebar panels.
+ * Client-module regression tests for the Session panel section and sidebar surfaces.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -79,17 +79,20 @@ function loadClient({ onStateChange = () => {} } = {}) {
   return { mod, registrations }
 }
 
-const conversationHost = { closest: () => null }
-
-/** Render the board body the conversation rail mounts (the tab type is gone). */
-function railBoard(slots, t, { payload, states, props = {} } = {}) {
-  const layer = slots.find((entry) => entry.registration.name === 'conversation.hero.frame')
-  assert.ok(layer, 'the rail layer registers')
-  renderedStates = [conversationHost]
-  const element = layer.component({ hero: false, children: null })
-  const frame = element.type(element.props)
-  const boardElement = findNode(frame, (node) => node?.type?.name === 'Board')
-  assert.ok(boardElement, 'the rail mounts the board')
+/** Render the board body the official Session panel mounts for one session. */
+function panelBoard(slots, t, { payload, states, props = {}, sessionId = 'session-a', preset = 'omniagent' } = {}) {
+  const section = slots.find((entry) => entry.registration.name === 'conversation.session.panel.section')
+  assert.ok(section, 'the Session panel section registers')
+  const useSessions = (selector) => selector({
+    byId: sessionId === undefined
+      ? {}
+      : { [sessionId]: { id: sessionId, projectionValues: { agentPreset: preset } } },
+  })
+  const element = section.component({ sessionId, useSessions, presentation: 'docked', dismissOverlay: () => {} })
+  const boardElement = element?.type?.name === 'Board'
+    ? element
+    : findNode(element, (node) => node?.type?.name === 'Board')
+  assert.ok(boardElement, 'the section mounts the board')
   renderedStates = states ?? (payload === undefined ? [] : [payload])
   return boardElement.type({ ...boardElement.props, t, ...props })
 }
@@ -139,11 +142,11 @@ test('one conversation asks for its own board, and the overview lists every boar
   // 右栏 tab 已经不再注册：看板由中栏的窄栏和总览页两处承载
   assert.equal(slots.filter((entry) => entry.registration.name === 'sidebar.right.pane.tab').length, 0)
   requested.length = 0
-  railBoard(slots, t, { payload: { tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } } })
+  panelBoard(slots, t, { payload: { tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } } })
   assert.ok(requested.includes('/omniagent/api/board?session=session-a'))
 
   // 辅助对话：Host fork 出子代理 → 以子代理对话的形式开在右栏 pane
-  const auxBoard = railBoard(slots, t, { payload: { tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } } })
+  const auxBoard = panelBoard(slots, t, { payload: { tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } } })
   const auxButton = findNode(auxBoard, (node) => node.type === 'button' && node.props['data-open-auxiliary'] !== undefined)
 
   assert.ok(auxButton, 'the panel offers an auxiliary conversation')
@@ -214,7 +217,7 @@ test('the board team link opens the resolved session’s team and the picker can
   })
 
   const team = { id: 'alpha', name: 'Alpha', version: 2 }
-  const board = railBoard(slots, (key) => key, { payload: { sessionId: 'parent', team } })
+  const board = panelBoard(slots, (key) => key, { payload: { sessionId: 'parent', team } })
   const link = findNode(board, (node) => node.props?.['data-open-team'] === team.id)
   assert.match(flattenText(link), /Alpha/)
   link.props.onClick()
@@ -423,16 +426,36 @@ test('the board localizes ticket rows and opens the matching child conversation'
       resumeTo: 'developing', owner: 'dev-encoding', options: ['Fix now', 'Leave stale'],
     }],
     release: { ready: false, merged: 1, total: 2 },
+    epics: [{
+      id: 'csv-pack', title: 'CSV package', status: 'design_draft', revision: 2,
+      requirement: { version: 1 }, design: { version: 1 }, test: null,
+      tasks: [{
+        id: 'parser', title: 'CSV parser', ticketId: 'csv-pack-parser',
+        ticketPhase: null, dependsOn: [], blockedBy: [],
+      }],
+      warnings: [{ code: 'uncovered-requirement', ref: 'R2' }],
+      updatedAt: Date.UTC(2026, 11, 8, 4, 5),
+    }],
   }
-  const boardNode = railBoard(slots, zhT, { payload: sampleBoard })
+  const boardNode = panelBoard(slots, zhT, { payload: sampleBoard })
   const zhText = flattenText(boardNode)
-  const enText = flattenText(railBoard(slots, enT, { payload: sampleBoard }))
-  assert.ok(zhText.includes('OmniAgent 看板'))
+  const enText = flattenText(panelBoard(slots, enT, { payload: sampleBoard }))
+  const section = slots.find((entry) => entry.registration.name === 'conversation.session.panel.section')
+  activeLocale.value = 'zh'
+  assert.equal(section.registration.label(), 'OmniAgent 看板')
+  activeLocale.value = 'en'
+  assert.equal(section.registration.label(), 'OmniAgent board')
+  activeLocale.value = 'zh'
   assert.ok(zhText.includes('已合并 1/2'))
   assert.ok(zhText.includes('待验收'))
   assert.ok(zhText.includes('待你处理'))
   assert.ok(zhText.includes('验收者'), zhText)
   assert.ok(zhText.includes('reviewer-agent'))
+  assert.ok(zhText.includes('需求 / 设计 / 测试工作包'))
+  assert.ok(zhText.includes('CSV package'))
+  assert.ok(zhText.includes('设计待确认'))
+  assert.ok(zhText.includes('CSV parser'))
+  assert.ok(zhText.includes('需求项未被任务覆盖：R2'))
   const ticketNode = findNode(boardNode, (node) => node?.type?.name === 'TicketRow')
   const retried = []
   const ticketRow = ticketNode.type({ ...ticketNode.props, t: zhT, onContinue: (id) => retried.push(id) })
@@ -456,7 +479,6 @@ test('the board localizes ticket rows and opens the matching child conversation'
   assert.ok(zhText.includes('开发/验收代理需要你拍板才能继续。'), zhText)
   assert.ok(zhText.includes('答复会回传给 dev-encoding'), zhText)
   assert.ok(zhText.includes('工单回到「开发中」'))
-  assert.ok(enText.includes('OmniAgent board'))
   assert.ok(enText.includes('Merged 1/2'))
   assert.ok(enText.includes('In review'))
   assert.ok(enText.includes('Waiting on you'))
@@ -466,18 +488,18 @@ test('the board localizes ticket rows and opens the matching child conversation'
   assert.ok(zhText.includes('Add CSV export'))
   assert.ok(zhText.includes('feat-csv-export'))
   renderedStates = [{ release: { ready: true, merged: 1, total: 2 } }]
-  const finishedText = flattenText(railBoard(slots, zhT, { payload: { release: { ready: true, merged: 1, total: 2 } } }))
+  const finishedText = flattenText(panelBoard(slots, zhT, { payload: { release: { ready: true, merged: 1, total: 2 } } }))
   assert.ok(finishedText.includes('所有工单均已处理，其中 1 张已终止。'))
   assert.ok(!finishedText.includes('所有工单都已合并'))
   renderedStates = [{ release: { ready: true, merged: 0, total: 2 } }]
-  const abortedText = flattenText(railBoard(slots, zhT, { payload: { release: { ready: true, merged: 0, total: 2 } } }))
+  const abortedText = flattenText(panelBoard(slots, zhT, { payload: { release: { ready: true, merged: 0, total: 2 } } }))
   assert.ok(abortedText.includes('2 张已终止'))
   assert.ok(!abortedText.includes('可准备合并请求'))
   for (const [error, expected] of [
     [{ key: 'panel.loadError' }, '无法加载看板'],
     [{ key: 'panel.httpError', params: { status: 503 } }, '看板服务返回 HTTP 503'],
   ]) {
-    const text = flattenText(railBoard(slots, zhT, { states: [{ loading: false }, error] }))
+    const text = flattenText(panelBoard(slots, zhT, { states: [{ loading: false }, error] }))
     assert.ok(text.includes(expected), text)
     assert.ok(!text.includes('还没有工单'))
   }
@@ -507,7 +529,7 @@ test('the board localizes ticket rows and opens the matching child conversation'
   assert.ok(details, 'the service error is kept as expandable diagnostic detail')
   assert.equal(flattenText(details.children[0]), '查看错误详情')
   assert.ok(flattenText(details).includes(diagnostic))
-  assert.ok(requested.some((url) => url === '/omniagent/api/board?session=session-a'), 'the rail asks for its own board')
+  assert.ok(requested.some((url) => url === '/omniagent/api/board?session=session-a'), 'the section asks for its own board')
 })
 
 test('the panel presents the board as cards: a meter, a phase strip and collapsible groups', () => {
@@ -541,7 +563,7 @@ test('the panel presents the board as cards: a meter, a phase strip and collapsi
     branch: `feat/${id}`, worktree: `/repo/${id}`, mergeCommit: null, lastRejection: null, ...extra,
   })
 
-  const tree = railBoard(slots, t, {
+  const tree = panelBoard(slots, t, {
     payload: {
       tickets: [ticket('live-ticket', 'developing'), ticket('done-ticket', 'merged', { mergeCommit: 'abcdef0123' })],
       human: [],
@@ -578,28 +600,19 @@ test('the panel presents the board as cards: a meter, a phase strip and collapsi
   assert.ok(done.toggle, 'a folded group still exposes its toggle')
 })
 
-test('the board docks as a rail inside the conversation page, not only as a Sidebar tab', () => {
+test('the board registers as a gated section of the official Session panel', () => {
   const { mod } = loadClient()
   const slots = []
   const dictionaries = []
-  let preset = 'omniagent'
   const ctx = {
     effect: (setup) => setup(),
     sessions: {
-      list: {
-        getSnapshot: () => ({ ids: ['session-a'], byId: { 'session-a': { id: 'session-a', projectionValues: { agentPreset: preset } } } }),
-        subscribe: () => () => {},
-      },
+      list: { getSnapshot: () => ({ ids: ['session-a'], byId: {} }), subscribe: () => () => {} },
       subagentAddress: () => undefined,
       refresh: async () => {},
     },
     uiWorkspace: { openSession: () => {} },
-    sidebarRight: {
-      mounted: {
-        getSnapshot: () => 'session-a',
-        subscribe: () => () => {},
-      },
-    },
+    sidebarRight: { mounted: { getSnapshot: () => 'session-a', subscribe: () => () => {} } },
     locale: {
       register: (namespace, values) => { dictionaries.push({ namespace, values }); return () => {} },
       bind: (namespace) => (key, values = {}) => {
@@ -617,76 +630,69 @@ test('the board docks as a rail inside the conversation page, not only as a Side
   mod.apply(ctx)
   const t = ctx.locale.bind('omniagent.board')
 
-  const layer = slots.find((entry) => entry.registration.name === 'conversation.hero.frame')
-  assert.ok(layer, 'the rail wraps the conversation content inside the middle column')
-  assert.equal(layer.registration.id, '@omniagent/omni-agent/board/rail')
+  const section = slots.find((entry) => entry.registration.name === 'conversation.session.panel.section')
+  assert.ok(section, 'the board is a section of the official Session panel')
+  assert.equal(section.registration.id, '@omniagent/omni-agent/board')
+  assert.equal(section.registration.order, 50, 'it sits after Environment and before Change requests')
+  assert.equal(section.registration.label(), 'OmniAgent 看板')
+  assert.equal(dictionaries[0].values.en['panel.title'], 'OmniAgent board')
 
-  const content = { type: 'div', props: { 'data-conversation-scroll': '' }, children: ['conversation'] }
-  // The layer component is a thin binding; resolve it the way the renderer does.
-  const renderLayer = (props, host = conversationHost) => {
-    renderedStates = [host]
-    const element = layer.component(props)
-    return element.type(element.props)
-  }
-
-  // A blank home carries no board: the layer only passes its children through.
-  renderedStates = []
-  const hero = renderLayer({ hero: true, children: content })
-  assert.deepEqual(hero.children[0].children, [content], 'the blank home keeps the conversation untouched')
-  assert.equal(hero.children[1], null, 'the blank home draws no rail')
-
-  // With a Session on screen the rail renders the board beside the content.
-  renderedStates = []
-  const open = renderLayer({ hero: false, children: content })
-  assert.deepEqual(open.children[0].children, [content], 'the conversation keeps its own column')
-  const rail = open.children[1]
-  assert.equal(rail.props['data-omniagent-rail'], 'open')
-  assert.equal(rail.props.style.width, 300, 'the rail takes a fixed track, so the column narrows')
+  const readsPreset = (preset, sessionId) => section.component({
+    sessionId,
+    useSessions: (selector) => selector({
+      byId: sessionId === undefined ? {} : { [sessionId]: { id: sessionId, projectionValues: { agentPreset: preset } } },
+    }),
+  })
+  const board = readsPreset('omniagent', 'session-a')
+  assert.equal(board?.type?.name, 'Board', 'an OmniAgent Session mounts the board body')
+  assert.equal(board.props.sessionId, 'session-a')
 
   requested.length = 0
   for (const otherPreset of ['standard', 'minimal', undefined]) {
-    preset = otherPreset
-    const hidden = renderLayer({ hero: false, children: content })
-    assert.equal(hidden.children[1], null, `no rail for ${otherPreset}`)
+    assert.equal(readsPreset(otherPreset, 'session-a'), null, `no section content for ${otherPreset}`)
   }
+  assert.equal(readsPreset('omniagent', undefined), null, 'no Session means no board')
   assert.deepEqual(requested, [], 'other presets never mount the polling board')
-  preset = 'omniagent'
-  const embedded = renderLayer({ hero: false, children: content }, { closest: () => ({}) })
-  assert.equal(embedded.children[1], null, 'a right-sidebar chat does not mount its own board')
-
-  // The rail renders the same board body, plus its collapse control.
-  const tree = railBoard(slots, t, {
-    payload: { tickets: [], human: [], release: { ready: false, merged: 0, total: 2 } },
-  })
-  const chip = findNode(tree, (node) => node.type === 'button' && node.props?.['data-rail-collapse'] !== undefined)
-  assert.ok(chip, 'the rail can be collapsed back to a strip')
-  assert.equal(chip.props['aria-label'], '收起看板栏')
 })
 
-test('the rail keeps off when nothing is on screen', () => {
+test('the board leaves its title and collapse control to the official Session panel', () => {
   const { mod } = loadClient()
   const slots = []
   const dictionaries = []
   const ctx = {
     effect: (setup) => setup(),
-    sessions: { list: { getSnapshot: () => ({ ids: ['session-a'], byId: { 'session-a': { id: 'session-a', projectionValues: { agentPreset: 'omniagent' } } } }), subscribe: () => () => {} }, subagentAddress: () => undefined, refresh: async () => {} },
+    sessions: { list: { getSnapshot: () => ({ ids: ['session-a'], byId: {} }), subscribe: () => () => {} }, subagentAddress: () => undefined, refresh: async () => {} },
     uiWorkspace: { openSession: () => {} },
-    sidebarRight: { mounted: { getSnapshot: () => undefined, subscribe: () => () => {} } },
+    sidebarRight: { mounted: { getSnapshot: () => 'session-a', subscribe: () => () => {} } },
     locale: {
       register: (namespace, values) => { dictionaries.push({ namespace, values }); return () => {} },
-      bind: (namespace) => (key) => dictionaries.find((candidate) => candidate.namespace === namespace)?.values.zh[key] ?? key,
+      bind: (namespace) => (key, values = {}) => {
+        const entry = dictionaries.find((candidate) => candidate.namespace === namespace)
+        const template = entry?.values.zh[key] ?? entry?.values.en[key] ?? key
+        return template.replace(/\{(\w+)\}/g, (match, name) => name in values ? String(values[name]) : match)
+      },
     },
     sidebarRightTabs: { register: () => () => {} },
     slots: { inject: (name, callback) => callback(), register: (registration, component) => { slots.push({ registration, component }); return () => {} } },
   }
   mod.apply(ctx)
-  const layer = slots.find((entry) => entry.registration.name === 'conversation.hero.frame')
-  renderedStates = []
-  const content = { type: 'div', props: {}, children: [] }
-  const element = layer.component({ hero: false, children: content })
-  const tree = element.type(element.props)
-  assert.equal(tree.children[1], null, 'no Session on screen means no rail')
-  assert.deepEqual(tree.children[0].children, [content])
+  const t = ctx.locale.bind('omniagent.board')
+  const tree = panelBoard(slots, t, {
+    payload: { tickets: [], human: [], release: { ready: false, merged: 0, total: 2 } },
+  })
+
+  assert.equal(findNode(tree, (node) => node.props?.['data-rail-collapse'] !== undefined), undefined,
+    'the Session panel owns the collapse control')
+  assert.equal(findNode(tree, (node) => node.type === 'strong' && flattenText(node) === 'OmniAgent 看板'), undefined,
+    'the Session panel owns the section title')
+  const toolbar = findNode(tree, (node) => node.props?.role === 'toolbar')
+  assert.ok(toolbar, 'the board keeps a compact toolbar for its own actions')
+  assert.equal(toolbar.props['aria-label'], 'OmniAgent 看板')
+  assert.ok(flattenText(toolbar).includes('已合并'), 'the summary count moves into the toolbar')
+  assert.ok(findNode(toolbar, (node) => node.type === 'button' && node.props?.['data-open-auxiliary'] !== undefined))
+  assert.ok(findNode(toolbar, (node) => node.type === 'button' && node.props?.['data-refresh'] !== undefined))
+  assert.notEqual(tree.props.style.height, '100%', 'the panel scrolls the section, not the board')
+  assert.notEqual(tree.props.style.overflow, 'auto')
 })
 
 test('a ticket row paints the pipeline and offers the one manual action for its phase', () => {
@@ -717,7 +723,7 @@ test('a ticket row paints the pipeline and offers the one manual action for its 
     reviewer: 'rev', reviewerSessionId: 'child-rev', createdAt: 0, updatedAt: 0,
     branch: `feat/${id}`, worktree: `/repo/${id}`, mergeCommit: null, lastRejection: null,
   })
-  const board = railBoard(slots, t, {
+  const board = panelBoard(slots, t, {
     payload: {
       tickets: ['specified', 'developing', 'review_pending', 'accepted', 'merged', 'aborted', 'changes_requested']
         .map((phase, index) => ticket(`t${index}`, phase)),

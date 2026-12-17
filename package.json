@@ -32,9 +32,13 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-ui-layout",
-        "@deepseek-ai/dsh-client-ui-sidebar-right"
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-session-panel"
       ]
     }
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
   },
   "scripts": {
     "test": "node --test"

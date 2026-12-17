@@ -27,6 +27,15 @@ How to run a cycle:
 6. feature_release_status reports whether every ticket is merged and returns the integration head for the merge request.
 7. feature_abort ends one ticket for good when it is superseded or must not land; feature_merge_complete finishes a merge that feature_merge could not close itself.
 
+Three-document work packages (需求/设计/测试) for non-trivial features:
+1. feature_epic_create writes requirement.md and returns an epic in requirement_draft.
+2. Show the requirement to the user and ask for confirmation with ask_user (or use the user's own message); then call feature_requirement_confirm with verdict=confirm or changes and the user's answer verbatim. Never invent the user's verdict. On changes, call feature_requirement_update and ask again.
+3. Only after requirement_confirmed, call feature_epic_design with design.md, test.md, and the task split. It returns design_draft; it does NOT create tickets yet.
+4. Show the design package (design, test, task split) to the user and confirm it with ask_user, because the user may change the design. Then call feature_design_confirm. verdict=confirm creates one ticket per task and locks the documents (design_ready); verdict=changes keeps design_draft so you can revise with feature_epic_design and ask again. Never dispatch work before design confirmation.
+5. Dispatch ready task tickets; a task whose dependency ticket is not merged is refused (dependencies-open). Each task has its own branch and worktree.
+6. Task tickets require test_report on feature_submit (every test ref, pass|fail|not-run, evidence); feature_accept requires evidence covering requirement/design/test and an all-pass test report; feature_reject accepts doc_failures in addition to failed criteria.
+7. After design_ready the documents are frozen: never edit them by hand, and any file drift is reported as doc-modified. feature_epic_get/list show epic state; feature_epic_abort ends the work package and its open tickets.
+
 Rules the board enforces, so do not work around them: a ticket can only move along the arrows above; every mutation carries the expected revision; only the owner submits or escalates; the owner never accepts or rejects its own ticket; a rejection names criteria that already exist.
 
 Do not poll. After you dispatch work, end your turn: the board messages you when a ticket is accepted (then merge it) or needs a human decision. Only start pay attention again when a note arrives or the user writes to you.
@@ -101,6 +110,15 @@ export function apply(ctx) {
     return actorOf(agent).isLead
   }
 
+  /** The root conversation id that owns epics and tickets. */
+  const rootSessionId = (exec) => {
+    try {
+      return ctx.subagents.rootOf(exec.agent).id
+    } catch {
+      return exec.agent?.id ?? null
+    }
+  }
+
   /** Register one board tool, then deliver whatever the transition queued. */
   const register = (definition) => {
     const { when, ...tool } = definition
@@ -144,13 +162,7 @@ export function apply(ctx) {
       title: args.title,
       acceptance: args.acceptance,
       files: args.files ?? [],
-      sessionId: (() => {
-        try {
-          return ctx.subagents.rootOf(exec.agent).id
-        } catch {
-          return exec.agent?.id ?? null
-        }
-      })(),
+      sessionId: rootSessionId(exec),
     }),
   })
 
@@ -169,10 +181,11 @@ export function apply(ctx) {
     description: 'List tickets with phase, owner, reviewer, worktree, and open notices.',
     parameters: params({
       phase: { type: 'string', description: 'Optional exact phase filter.' },
+      epic_id: { type: 'string', description: 'Optional epic id filter.' },
     }),
     schema: TICKET_LIST_SCHEMA,
     run: (args, exec, api) => {
-      const tickets = api.list({ phase: args.phase })
+      const tickets = api.list({ phase: args.phase, epicId: args.epic_id })
       return { tickets, count: tickets.length }
     },
   })
@@ -226,6 +239,20 @@ export function apply(ctx) {
       expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_get.' },
       summary: { type: 'string', required: true, description: 'What changed, in one paragraph.' },
       self_test: { type: 'string', required: true, description: 'Exact command or check you ran and its result.' },
+      test_report: {
+        type: 'array',
+        description: 'Required for task tickets: one entry per test ref, with result pass|fail|not-run and evidence.',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: 'Test item id (T1, T2, ...).' },
+            result: { type: 'string', enum: ['pass', 'fail', 'not-run'] },
+            evidence: { type: 'string', description: 'Command output or concrete observation.' },
+          },
+          required: ['id', 'result', 'evidence'],
+          additionalProperties: false,
+        },
+      },
     }),
     schema: TICKET_RESULT_SCHEMA,
     run: (args, exec, api) => api.submit({
@@ -234,6 +261,7 @@ export function apply(ctx) {
       actor: actorOf(exec.agent),
       summary: args.summary,
       selfTest: args.self_test,
+      testReport: args.test_report,
     }),
   })
 
@@ -244,11 +272,16 @@ export function apply(ctx) {
       ticket_id: { type: 'string', required: true, description: 'Ticket id.' },
       expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_get.' },
       note: { type: 'string', description: 'Optional one-line review note.' },
+      evidence: {
+        type: 'string',
+        description: 'Required for task tickets: evidence covering requirement refs, design refs, and every test ref.',
+      },
     }),
     schema: TICKET_RESULT_SCHEMA,
     run: (args, exec, api) => api.transition(args.ticket_id, 'accept', {
       actor: actorOf(exec.agent),
       expectedRevision: args.expected_revision,
+      payload: args.evidence === undefined ? undefined : { evidence: args.evidence },
     }),
   })
 
@@ -259,16 +292,34 @@ export function apply(ctx) {
       ticket_id: { type: 'string', required: true, description: 'Ticket id.' },
       expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_get.' },
       failed: {
-        type: 'array', required: true, items: { type: 'string' },
-        description: 'Criterion ids that failed, exactly as the ticket lists them.',
+        type: 'array', items: { type: 'string' },
+        description: 'Criterion ids that failed, exactly as the ticket lists them. For task tickets, doc_failures may replace this.',
       },
-      evidence: { type: 'string', required: true, description: 'Concrete evidence per failed criterion.' },
+      evidence: { type: 'string', required: true, description: 'Concrete evidence per failed criterion or document failure.' },
+      doc_failures: {
+        type: 'array',
+        description: 'Task tickets: failures against the requirement, design, or test documents.',
+        items: {
+          type: 'object',
+          properties: {
+            doc: { type: 'string', enum: ['requirement', 'design', 'test'] },
+            ref: { type: 'string', description: 'Document item id, e.g. R1, D2, T3.' },
+            evidence: { type: 'string', description: 'Why this documented item is not satisfied.' },
+          },
+          required: ['doc', 'ref', 'evidence'],
+          additionalProperties: false,
+        },
+      },
     }),
     schema: TICKET_RESULT_SCHEMA,
     run: (args, exec, api) => api.transition(args.ticket_id, 'reject', {
       actor: actorOf(exec.agent),
       expectedRevision: args.expected_revision,
-      payload: { failed: args.failed, evidence: args.evidence },
+      payload: {
+        failed: args.failed ?? [],
+        evidence: args.evidence,
+        docFailures: args.doc_failures ?? [],
+      },
     }),
   })
 
@@ -403,10 +454,187 @@ export function apply(ctx) {
         type: 'boolean',
         description: 'When the configured MR command is set, run it once the board is ready.',
       },
+      epic_id: { type: 'string', description: 'Optional epic id filter.' },
     }),
     schema: TICKET_RESULT_SCHEMA,
     when: ({ agent }) => isLead(agent),
-    run: (args, exec, api) => api.release(args.create_mr === true, exec.agent.id),
+    run: (args, exec, api) => api.release(args.create_mr === true, exec.agent.id, args.epic_id),
+  })
+
+  register({
+    name: 'feature_epic_create',
+    description: 'Create a three-document work package (epic) and write its requirement document. It starts in '
+      + 'requirement_draft: show the requirement to the user, get their confirmation with ask_user, then record '
+      + 'feature_requirement_confirm. No task is dispatched before the design is confirmed.',
+    parameters: params({
+      title: { type: 'string', required: true, description: 'Short title of the work package.' },
+      requirement: { type: 'string', required: true, description: 'Requirement document in Markdown. Put item ids like "## R1 ..." in level-2 headings.' },
+    }),
+    schema: TICKET_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.createEpic({
+      title: args.title,
+      requirement: args.requirement,
+      sessionId: rootSessionId(exec),
+      actor: actorOf(exec.agent),
+    }),
+  })
+
+  register({
+    name: 'feature_epic_get',
+    description: 'Read one work package: status, revision, document paths/versions/hashes, tasks, and each task ticket phase. '
+      + 'Set include_docs=true to also read the three document bodies.',
+    parameters: params({
+      epic_id: { type: 'string', required: true, description: 'Epic id.' },
+      include_docs: { type: 'boolean', description: 'Include requirement, design, and test document bodies.' },
+    }),
+    schema: TICKET_SCHEMA,
+    run: (args, exec, api) => api.getEpic({ epicId: args.epic_id, includeDocs: args.include_docs === true }),
+  })
+
+  register({
+    name: 'feature_epic_list',
+    description: 'List this conversation’s work packages with status, task count, and open task tickets.',
+    parameters: params({
+      status: { type: 'string', description: 'Optional exact epic status filter.' },
+    }),
+    schema: TICKET_LIST_SCHEMA,
+    run: (args, exec, api) => api.listEpics({ sessionId: rootSessionId(exec), status: args.status }),
+  })
+
+  register({
+    name: 'feature_requirement_update',
+    description: 'Rewrite the requirement document after the user asked for changes. Clears any confirmation and '
+      + 'returns the epic to requirement_draft. Refused once the design is confirmed.',
+    parameters: params({
+      epic_id: { type: 'string', required: true, description: 'Epic id.' },
+      expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_epic_get.' },
+      requirement: { type: 'string', required: true, description: 'The full revised requirement document in Markdown.' },
+    }),
+    schema: TICKET_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.updateRequirement({
+      epicId: args.epic_id,
+      expectedRevision: args.expected_revision,
+      requirement: args.requirement,
+      actor: actorOf(exec.agent),
+    }),
+  })
+
+  register({
+    name: 'feature_requirement_confirm',
+    description: 'Record the user’s verdict on the requirement document. Call this only after ask_user (or the user’s '
+      + 'own message) gave the verdict; answer must quote the user’s words. verdict=confirm moves the epic to '
+      + 'requirement_confirmed; verdict=changes keeps requirement_draft so you can update and ask again.',
+    parameters: params({
+      epic_id: { type: 'string', required: true, description: 'Epic id.' },
+      expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_epic_get.' },
+      verdict: { type: 'string', required: true, enum: ['confirm', 'changes'], description: 'The user’s verdict.' },
+      answer: { type: 'string', required: true, description: 'What the user said, in their own words.' },
+    }),
+    schema: TICKET_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.confirmRequirement({
+      epicId: args.epic_id,
+      expectedRevision: args.expected_revision,
+      verdict: args.verdict,
+      answer: args.answer,
+      actor: actorOf(exec.agent),
+    }),
+  })
+
+  register({
+    name: 'feature_epic_design',
+    description: 'Write the design and test documents and split the design into parallel tasks. Allowed after the '
+      + 'requirement is confirmed, or again while in design_draft to revise. It validates every task ref against the '
+      + 'three documents and RETURNS the design package for the user to confirm; it does NOT create tickets. Call '
+      + 'feature_design_confirm afterwards.',
+    parameters: params({
+      epic_id: { type: 'string', required: true, description: 'Epic id.' },
+      expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_epic_get.' },
+      design: { type: 'string', required: true, description: 'Design document in Markdown. Put item ids like "## D1 ..." in headings.' },
+      test: { type: 'string', required: true, description: 'Test document in Markdown. Put item ids like "## T1 ..." in headings.' },
+      tasks: {
+        type: 'array', required: true,
+        description: 'Task split of the design. Each task becomes one ticket after design confirmation.',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: 'Kebab-case task id, unique in the epic.' },
+            title: { type: 'string' },
+            depends_on: { type: 'array', items: { type: 'string' }, description: 'Task ids that must merge before this one starts.' },
+            files: { type: 'array', items: { type: 'string' }, description: 'Suggested write scope.' },
+            acceptance: { type: 'array', items: { type: 'string' }, description: 'Acceptance criteria for this task.' },
+            requirement_refs: { type: 'array', items: { type: 'string' }, description: 'Requirement ids (R*) this task covers.' },
+            design_refs: { type: 'array', items: { type: 'string' }, description: 'Design ids (D*) this task covers.' },
+            test_refs: { type: 'array', items: { type: 'string' }, description: 'Test ids (T*) this task must report on.' },
+          },
+          required: ['id', 'title', 'acceptance', 'requirement_refs', 'design_refs', 'test_refs'],
+          additionalProperties: false,
+        },
+      },
+    }),
+    schema: TICKET_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.designEpic({
+      epicId: args.epic_id,
+      expectedRevision: args.expected_revision,
+      design: args.design,
+      test: args.test,
+      tasks: (args.tasks ?? []).map((task) => ({
+        id: task.id,
+        title: task.title,
+        dependsOn: task.depends_on ?? [],
+        files: task.files ?? [],
+        acceptance: task.acceptance ?? [],
+        requirementRefs: task.requirement_refs ?? [],
+        designRefs: task.design_refs ?? [],
+        testRefs: task.test_refs ?? [],
+      })),
+      actor: actorOf(exec.agent),
+    }),
+  })
+
+  register({
+    name: 'feature_design_confirm',
+    description: 'Record the user’s verdict on the design package (design, test, task split). Call this only after '
+      + 'ask_user (or the user’s own message) gave the verdict; answer must quote the user’s words. verdict=confirm '
+      + 'creates one ticket per task and locks the documents (status design_ready); verdict=changes leaves design_draft '
+      + 'so you can revise with feature_epic_design and ask again.',
+    parameters: params({
+      epic_id: { type: 'string', required: true, description: 'Epic id.' },
+      expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_epic_get.' },
+      verdict: { type: 'string', required: true, enum: ['confirm', 'changes'], description: 'The user’s verdict.' },
+      answer: { type: 'string', required: true, description: 'What the user said, in their own words.' },
+    }),
+    schema: TICKET_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.confirmDesign({
+      epicId: args.epic_id,
+      expectedRevision: args.expected_revision,
+      verdict: args.verdict,
+      answer: args.answer,
+      actor: actorOf(exec.agent),
+    }),
+  })
+
+  register({
+    name: 'feature_epic_abort',
+    description: 'End a work package for good, with the reason, aborting every open task ticket. Documents and branch '
+      + 'worktrees stay on disk. Write the reason in the language the user is currently using.',
+    parameters: params({
+      epic_id: { type: 'string', required: true, description: 'Epic id.' },
+      expected_revision: { type: 'integer', required: true, description: 'Revision read from feature_epic_get.' },
+      reason: { type: 'string', required: true, description: 'Why the work package is abandoned, in the user’s language.' },
+    }),
+    schema: TICKET_SCHEMA,
+    when: ({ agent }) => isLead(agent),
+    run: (args, exec, api) => api.abortEpic({
+      epicId: args.epic_id,
+      expectedRevision: args.expected_revision,
+      reason: args.reason,
+      actor: actorOf(exec.agent),
+    }),
   })
 
   register({
