@@ -252,7 +252,7 @@ ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register(
 
 ## 9. 辅助对话与「继续」
 
-**辅助对话**（面板右上角）给当前会话 fork 出一个子代理（`startActivation` + `provider: 'fork'`，继承全量上下文），以「子代理对话」的资源形式开在右栏 pane 里；它带角色提示词，默认只回答问题、读代码、看工单。
+**辅助对话**（面板右上角）把当前会话**完整复制成一份普通会话**：拿到全量上下文，**不发任何消息**，用户主动发言之前不动。
 
 ```
 POST /omniagent/api/aux { sessionId }
@@ -267,13 +267,13 @@ POST /omniagent/api/aux { sessionId }
   → ctx.uiWorkspace.openSession(childId)               // 作为普通会话打开
 ```
 
-**用 `ctx.subagents.startActivation`（fork）而不是自己造会话**：DSH 的 fork 子代理正是「继承上下文、能在旁边追问」的官方语义，子代理由运行时管理（可 `send_message` 追问、可继续/中断），面板只需把资源打开。早期版本曾直接复制会话（`seed` + `inheritedEventCount`），但那不是子代理，追问和中断都只能靠普通会话，已被替换。
+**为什么不用 `ctx.subagents.startActivation`**：DSH 的子代理 API 的 `prompt` 是必填的初始消息，`manager.startLocal` 会把它投进子会话收件箱并 `wake()`，所以每开一次辅助对话都会**自动触发一轮模型调用**。本插件只想复制上下文，故直接建会话（`seed` + `inheritedEventCount` 就是 fork 的语义：`session/end-seed` 标记继承边界，开放的尾部补 `forked` 结束事件）。
 
 **为什么没有 `/compact`**：复制出来的就是完整上下文，压缩会把它削掉，与"辅助对话要有完整上下文"冲突；也因此不再需要客户端在子会话上执行命令。
 
 **为什么是普通会话而不是子代理**：客户端给会话挂上子代理地址（`SubagentAddress`）后，所有 prompt 会改走 `remote.subagents.prompt`，而复制出来的会话不在任何子代理树里，提问会失败。所以它按普通会话打开，prompt 走常规通道，只有用户真正发消息时才产生模型调用。
 
-面板里的「辅助对话（副本）」区列出开过的 fork 子代理，点「打开」回到那份子代理对话。
+面板里的「辅助对话（副本）」区列出开过的副本，点「打开」回到该会话。
 
 **继续**（工单行）：当 DSH 因为报错/中断停下、但任务没完成时，点它等于「给该动的角色发一条消息让它接着做」：
 

@@ -110,18 +110,16 @@ test('one conversation asks for its own board, and the overview lists every boar
   const opened = []
   const compacted = []
   const resources = []
+  const order = []
   const ctx = {
     effect: (setup) => setup(),
     sessions: {
       list: { getSnapshot: () => ({ ids: ['session-a'], byId: { 'session-a': { id: 'session-a', projectionValues: { agentPreset: 'omniagent' } } } }), subscribe: () => () => {} },
-      subagentAddress: (id) => (id === 'aux-child' || id === 'session-copy'
-        ? { parentSessionId: 'session-a', childSessionId: id, mode: 'continuable' }
-        : undefined),
-      refresh: async () => {},
+      subagentAddress: () => undefined,
+      refresh: async () => { order.push('refresh') },
     },
     remote: { commands: { execute: async (childId, text) => { compacted.push([childId, text]); return { ok: true } } } },
-    uiWorkspace: { openSession: (target) => opened.push(target) },
-    sidebarRight: { openResource: (resource, options) => resources.push([resource, options]) },
+    uiWorkspace: { openSession: (target) => { opened.push(target); order.push('open') } },
     locale: {
       register: (namespace, values) => { dictionaries.push({ namespace, values }); return () => {} },
       bind: (namespace) => (key, values = {}) => {
@@ -145,19 +143,21 @@ test('one conversation asks for its own board, and the overview lists every boar
   panelBoard(slots, t, { payload: { tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } } })
   assert.ok(requested.includes('/omniagent/api/board?session=session-a'))
 
-  // 辅助对话：Host fork 出子代理 → 以子代理对话的形式开在右栏 pane
+  // 辅助对话：Host 复制会话 → 作为普通会话打开，不发消息、不压缩
   const auxBoard = panelBoard(slots, t, { payload: { tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } } })
   const auxButton = findNode(auxBoard, (node) => node.type === 'button' && node.props['data-open-auxiliary'] !== undefined)
 
   assert.ok(auxButton, 'the panel offers an auxiliary conversation')
   requested.length = 0
+  opened.length = 0
   resources.length = 0
+  order.length = 0
   await auxButton.props.onClick()
-  assert.ok(requested.some((url) => url.endsWith('/omniagent/api/aux')), 'the panel asks the Host for a fork child')
-  assert.deepEqual(compacted, [], 'opening an auxiliary chat never compacts the parent')
-  assert.equal(resources.length, 1, 'the fork child opens beside the chat')
-  assert.match(resources[0][0], /^dsh-resource:\/\/subagentchat\/session\/session-copy\?parent=session-a/)
-  assert.deepEqual(resources[0][1], { kind: 'subagentchat', preferNewPane: true })
+  assert.ok(requested.some((url) => url.endsWith('/omniagent/api/aux')), 'the panel asks the Host for a context copy')
+  assert.deepEqual(order, ['refresh', 'open'], 'the session list refreshes before the copy is opened')
+  assert.deepEqual(opened, ['session-copy'], 'the copy opens as its own ordinary conversation')
+  assert.deepEqual(resources, [], 'no subagent chat resource is opened for a copied session')
+  assert.deepEqual(compacted, [], 'opening a copy never compacts it, so the context stays complete')
 
 
   const main = slots.find((entry) => entry.registration.name === 'main')
