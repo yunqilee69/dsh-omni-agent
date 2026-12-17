@@ -76,10 +76,17 @@ feature_config role=reviewer  model=... prompt="..."
 | `feature_accept` / `feature_reject` | 验收代理 | 通过 → **通知主代理来合并**（主代理平时在等通知，不轮询）；打回 → **主动唤醒原开发者**（同一 worktree、同一分支） |
 | `feature_escalate` | 任一代理 | 工单进 `awaiting_human`，只冻结这一张 |
 | `feature_human_list` / `feature_human_answer` | 主代理 | 读人工队列 / 回填用户决定 |
-| `feature_merge` | 主代理 | 一次一单，`--no-ff`，冲突 `merge --abort` 回滚并进人工队列；任何失败都退回 `accepted`，不会卡在 `merging` |
+| `feature_merge` | 主代理 | 一次一单，**只合进 `integrationBranch`**（默认如 develop），`--no-ff`，冲突 `merge --abort` 回滚并进人工队列；任何失败都退回 `accepted`，不会卡在 `merging`；不会动 `baseBranch`（如 main） |
 | `feature_merge_complete` | 主代理 | 收尾被打断的合并：给出落地 commit 或退回 `accepted` 重试 |
 | `feature_abort` | 主代理 | 带理由终止一张工单（被取代 / 不该再返工），终止后给开发者发“停手”通知 |
-| `feature_release_status` | 主代理 | `ready` + develop HEAD + MR 标题/正文/命令；可选执行 `mrCommand` |
+| `feature_release_status` | 主代理 | 全部工单合并后返回 `ready`、集成分支 HEAD 与 PR/MR 标题、正文、命令；`create_mr=true` 且配置了 `mrCommand` 时执行它来创建或获取 PR |
+
+**交付要求（只走 PR，不快进主分支）**：
+
+- `feature_merge` 只把已验收的工单合进 `integrationBranch`（如 develop），`baseBranch`（如 main）不在合并目标里。
+- 所有工单都合并进 `integrationBranch` 后，主代理调用 `feature_release_status`，把返回的 PR/MR 标题、正文和 head 交给用户；集成分支到目标分支（如 develop → main）的 PR 由此给出。
+- 如果配置了 `mrCommand`，主代理**必须**调用 `feature_release_status(create_mr=true)` 执行它来创建或获取 PR，而不是只手写一段命令。
+- 禁止主代理把 `integrationBranch` 直接合并或快进到 `baseBranch`/main，也不默认替用户合并主分支；主分支只通过 PR 合并，不由主代理在本地快进。
 
 工单行里的开发者、验收者名称可点击，直接跳到对应子智能体对话（走官方 `sessions.subagentAddress` + `uiWorkspace.openSession`）。
 

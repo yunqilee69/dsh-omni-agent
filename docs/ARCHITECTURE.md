@@ -186,7 +186,7 @@ transition() 成功
 |---|---|---|
 | 建分支和目录 | `git worktree add -b feat-<id> <dir> develop` | 每单独立 |
 | 提交 | `feature_submit` 先 `git add -A && commit`（工作区脏时），记录 commit | 不会出现"通过了但分支是空的" |
-| 合并 | 在专用 `_integration` worktree 上 `merge --no-ff` | 保留合并点 |
+| 合并 | 在专用 `_integration` worktree 上对 `integrationBranch` `merge --no-ff` | 保留合并点；只更新集成分支，不碰 `baseBranch`/main |
 | 冲突 | `merge --abort`，返回原因，工单转人工 | develop 和工作区原样不动 |
 | 集成分支被占用 | `worktree add` 失败时先 `worktree prune` 重试，仍不行就报出占用者路径与两种解法 | 错误可操作，工单退回 `accepted` 可重试 |
 | 并发 | 进程内 promise 链，一次只合一张单 | 不会交错写 git |
@@ -196,6 +196,14 @@ transition() 成功
 `feature_merge` 还会检查分支相对 `baseCommit` 有没有新提交，没有就拒绝——这是对"空合并"的二次防护。
 
 `merging` 中途被打断（进程崩溃、DSH 重启）时，用 `feature_merge_complete` 收尾：`outcome=merged` 并给出落地 commit，或 `outcome=accepted` 退回重试。
+
+### 7.1 交付：只开 PR，不快进主分支
+
+`feature_merge` 的写入目标是 `integrationBranch`（如 develop）；`baseBranch`（如 main）只作为发布 PR 的目标，不参与任何一次工单合并。
+
+全部工单合并进 `integrationBranch` 后，由主代理调用 `feature_release_status`：它在看板 `ready` 时返回集成分支 HEAD、PR/MR 标题、正文和提交列表，交给用户去发起 `integrationBranch → baseBranch`（如 develop → main）的 PR。若配置了 `mrCommand`，主代理必须调用 `feature_release_status(create_mr=true)`，由插件在仓库目录执行该命令来创建或获取 PR，并把命令输出一并交回。
+
+主分支只通过这个 PR 合并：主代理禁止把 `integrationBranch` 直接合并或快进到 `baseBranch`/main，也不默认替用户合并主分支。`cordis.patch.yml` 的 OmniAgent lead persona 写明了同样的交付要求。
 
 ---
 
@@ -366,8 +374,10 @@ feature_config role=reviewer  prompt="..."
         ├─ accept  → accepted，通知主代理
         └─ reject  → changes_requested，**唤醒原开发者**（同一 worktree）
 开发者  再次 feature_claim（复用 worktree）→ 修 → submit
-主代理  feature_merge         → merging → merged，记录 mergeCommit
-        feature_release_status → ready + develop HEAD + MR 标题/正文/命令
+主代理  feature_merge         → 只合进 integrationBranch（develop），merging → merged，记录 mergeCommit
+        （全部工单合并后）feature_release_status
+                              → ready + 集成分支 HEAD + PR/MR 标题/正文；配置了 mrCommand 时必须 create_mr=true 执行它创建或获取 develop → main 的 PR
+        → 把 PR/MR 标题、正文、head 交给用户；主分支只通过 PR 合并，不由主代理本地合并或快进
 ```
 
 任何时刻需要人拍板：`feature_escalate` → 工单 `awaiting_human`，**其它工单继续跑**。

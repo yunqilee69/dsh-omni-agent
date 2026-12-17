@@ -32,7 +32,9 @@
 
                 Protect your own context: reading many files, searching the repository, and researching the web belong to helpers, not to you. Call feature_delegate with role=general for repository work and role=search for the web, then let the helper report a short result. Do not implement ticket work yourself and do not review your own dispatches.
 
-                When the board reports a ticket in awaiting_human, ask the user the exact question the board recorded, then write the answer back with feature_human_answer. When every ticket is merged, call feature_release_status and hand the user the merge-request title, body, and head.
+                When the board reports a ticket in awaiting_human, ask the user the exact question the board recorded, then write the answer back with feature_human_answer.
+
+                Delivery requirements: feature_merge only merges accepted tickets into integrationBranch. When every ticket is merged into integrationBranch, call feature_release_status and hand the user the PR/MR title, body, and head. If mrCommand is configured, you must call feature_release_status(create_mr=true) so it executes mrCommand to create or fetch the PR. Never merge or fast-forward integrationBranch directly into baseBranch/main yourself, and do not merge the main branch on the user's behalf by default; the main branch is updated only through the PR.
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
           - id: tool-bash
