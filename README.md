@@ -76,10 +76,17 @@ feature_config role=reviewer  model=... prompt="..."
 | `feature_accept` / `feature_reject` | 验收代理 | 通过 → **通知主代理来合并**（主代理平时在等通知，不轮询）；打回 → **主动唤醒原开发者**（同一 worktree、同一分支） |
 | `feature_escalate` | 任一代理 | 工单进 `awaiting_human`，只冻结这一张 |
 | `feature_human_list` / `feature_human_answer` | 主代理 | 读人工队列 / 回填用户决定 |
-| `feature_merge` | 主代理 | 一次一单，`--no-ff`，冲突 `merge --abort` 回滚并进人工队列；任何失败都退回 `accepted`，不会卡在 `merging` |
+| `feature_merge` | 主代理 | 一次一单，**只合进 `integrationBranch`**（默认如 develop），`--no-ff`，冲突 `merge --abort` 回滚并进人工队列；任何失败都退回 `accepted`，不会卡在 `merging`；不会动 `baseBranch`（如 main） |
 | `feature_merge_complete` | 主代理 | 收尾被打断的合并：给出落地 commit 或退回 `accepted` 重试 |
 | `feature_abort` | 主代理 | 带理由终止一张工单（被取代 / 不该再返工），终止后给开发者发“停手”通知 |
-| `feature_release_status` | 主代理 | `ready` + develop HEAD + MR 标题/正文/命令；可选执行 `mrCommand` |
+| `feature_release_status` | 主代理 | 全部工单合并后返回 `ready`、集成分支 HEAD 与 PR/MR 标题、正文、命令；`create_mr=true` 且配置了 `mrCommand` 时执行它来创建或获取 PR |
+
+**交付要求（只走 PR，不快进主分支）**：
+
+- `feature_merge` 只把已验收的工单合进 `integrationBranch`（如 develop），`baseBranch`（如 main）不在合并目标里。
+- 所有工单都合并进 `integrationBranch` 后，主代理调用 `feature_release_status`，把返回的 PR/MR 标题、正文和 head 交给用户；集成分支到目标分支（如 develop → main）的 PR 由此给出。
+- 如果配置了 `mrCommand`，主代理**必须**调用 `feature_release_status(create_mr=true)` 执行它来创建或获取 PR，而不是只手写一段命令。
+- 禁止主代理把 `integrationBranch` 直接合并或快进到 `baseBranch`/main，也不默认替用户合并主分支；主分支只通过 PR 合并，不由主代理在本地快进。
 
 工单行里的开发者、验收者名称可点击，直接跳到对应子智能体对话（走官方 `sessions.subagentAddress` + `uiWorkspace.openSession`）。
 
@@ -117,7 +124,7 @@ feature_config role=reviewer  model=... prompt="..."
 工单行左侧有一条**流水线进度**：待派发 → 开发中 → 待验收 → 已验收 → 合并中 → 已合并，已走过的是绿色、当前站的是蓝色、失败/被打回是红色、还没到的是灰色。
 每张单右上角有**一个人工动作**，你不必等主代理：`待派发` → 派发开发，`开发中`/`需要修改` → 让开发者继续/返工，`待验收` → 唤醒验收，`已验收` → **合并**（走和 `feature_merge` 同一条写入队列）。操作失败会把原因直接显示在那一行里。
 进入某个开发者/验收者的对话后，看板仍然显示它所属的那个看板（Host 按工单里的 owner/reviewer 会话反查），不会变成空板。
-面板右上角有**辅助对话**：给当前对话 fork 出一个子代理（继承完整上下文），以「子代理对话」的形式开在右栏 pane 里，可以边聊边问；它带着角色提示词，默认只回答问题、读代码、看工单，不改状态也不写文件（除非你明确要求）。开过的副本会列在面板里，可随时打开。
+面板右上角有**辅助对话**：把当前对话连同**完整上下文**复制成一份普通会话，**不会自动发任何消息**——你提问时才动。复制完成后，副本在**右侧边栏**以会话聊天标签打开：用的是无查询串的根会话地址 `dsh-resource://subagentchat/session/<会话 id>`（不带子代理的 `parent`/`mode` 查询串），所以它在右侧栏里按普通会话继续提问，关闭右侧栏标签也不影响主会话。主对话历史不动，看板的 `feature_*` 工具在这份副本里同样可用（模式跟着源会话走）。开过的副本会列在面板的「辅助对话（副本）」里，点「打开」走同一条右侧栏打开路径，不会再次复制。
 看板使用 **DSH 官方 Session 面板**：在对话页点会话标题栏的面板按钮展开，面板负责停靠/浮层、宽度、折叠以及分区拖拽排序。OmniAgent 只注册一个 `conversation.session.panel.section` 分区（「OmniAgent 看板」）；其他模式的会话不渲染分区内容，也不触发轮询。
 面板是**卡片式**的：顶部概要卡给出合并进度条、阶段分布条和「工单 / 进行中 / 待你处理 / 已合并」计数行；下面一张卡一个阶段，已合并/已终止默认折叠；「待你处理」卡的决策按钮排在最上面，解释性文案收进「详情」，**终止工单**单独一行（不会紧贴「答复」）。
 有看板的会话，在左侧会话行的**时间后面显示一个小看板图标**（`sidebar.session.row.trailing`，和 PR/变更请求徽标同一个位置，不抢点击区）。面板与“开始”页入口文案会跟随 DSH 界面语言（中文/英文）；系统生成的通知异常会解释为中文或英文；工单标题、验收内容、证据、代理名称、Git 分支名和路径保留原文，避免翻译导致误认。按阶段分组，顶部是“待你处理”队列（可点选项或自由回答），3 秒轮询 `/omniagent/api/board`。决策走 `/omniagent/api/decide`，只接受 loopback 来源。
@@ -139,7 +146,7 @@ feature_config role=reviewer  model=... prompt="..."
 
 ## 验证状态
 
-- `npm test`：66 项通过，覆盖状态机、角色校验、通知、旧工单恢复、Git 合并与冲突回滚、团队模板与会话快照、团队入口跳转与四种角色配置、非 OmniAgent 对话不挂载看板、会话列表加载态、看板面板（流水线、人工动作、子会话解析）、面板接口、**辅助对话只复制上下文、不发消息、不压缩**，以及三文档任务包（文档哈希/条目 id、设计确认门禁、任务依赖、测试报告与三文档验收、任务包卡片渲染）。
+- `npm test`：67 项通过，覆盖状态机、角色校验、通知、旧工单恢复、Git 合并与冲突回滚、团队模板与会话快照、团队入口跳转与四种角色配置、非 OmniAgent 对话不挂载看板、会话列表加载态、看板面板（流水线、人工动作、子会话解析）、面板接口、**辅助对话只复制上下文、不发消息、不压缩、在右侧边栏以无查询串的根会话地址打开**，以及三文档任务包（文档哈希/条目 id、设计确认门禁、任务依赖、测试报告与三文档验收、任务包卡片渲染）。
 - 面板中插件自有按钮、状态、表头、错误和“开始”页入口支持中文与英文，并跟随 DSH 当前界面语言；工单名、验收内容、证据、代理名和 Git 路径保留原文。
 - 演练时让验收子代理在发现具体问题后调用 `feature_reject`。开发子代理重新提交后，验收子代理复核，再由主代理将通过的工单合入集成分支。
 - 看板入口与 `feature_*` 工具分别由 Web 客户端和会话预设加载。若当前 Web 实例的 `/omniagent/api/board` 返回 404，检查同一实例里 `omniagent-board` 的加载状态。插件管理器报告 `restart-required` 时，先重启原 Web 进程，再刷新页面。

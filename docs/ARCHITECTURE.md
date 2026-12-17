@@ -186,7 +186,7 @@ transition() 成功
 |---|---|---|
 | 建分支和目录 | `git worktree add -b feat-<id> <dir> develop` | 每单独立 |
 | 提交 | `feature_submit` 先 `git add -A && commit`（工作区脏时），记录 commit | 不会出现"通过了但分支是空的" |
-| 合并 | 在专用 `_integration` worktree 上 `merge --no-ff` | 保留合并点 |
+| 合并 | 在专用 `_integration` worktree 上对 `integrationBranch` `merge --no-ff` | 保留合并点；只更新集成分支，不碰 `baseBranch`/main |
 | 冲突 | `merge --abort`，返回原因，工单转人工 | develop 和工作区原样不动 |
 | 集成分支被占用 | `worktree add` 失败时先 `worktree prune` 重试，仍不行就报出占用者路径与两种解法 | 错误可操作，工单退回 `accepted` 可重试 |
 | 并发 | 进程内 promise 链，一次只合一张单 | 不会交错写 git |
@@ -196,6 +196,14 @@ transition() 成功
 `feature_merge` 还会检查分支相对 `baseCommit` 有没有新提交，没有就拒绝——这是对"空合并"的二次防护。
 
 `merging` 中途被打断（进程崩溃、DSH 重启）时，用 `feature_merge_complete` 收尾：`outcome=merged` 并给出落地 commit，或 `outcome=accepted` 退回重试。
+
+### 7.1 交付：只开 PR，不快进主分支
+
+`feature_merge` 的写入目标是 `integrationBranch`（如 develop）；`baseBranch`（如 main）只作为发布 PR 的目标，不参与任何一次工单合并。
+
+全部工单合并进 `integrationBranch` 后，由主代理调用 `feature_release_status`：它在看板 `ready` 时返回集成分支 HEAD、PR/MR 标题、正文和提交列表，交给用户去发起 `integrationBranch → baseBranch`（如 develop → main）的 PR。若配置了 `mrCommand`，主代理必须调用 `feature_release_status(create_mr=true)`，由插件在仓库目录执行该命令来创建或获取 PR，并把命令输出一并交回。
+
+主分支只通过这个 PR 合并：主代理禁止把 `integrationBranch` 直接合并或快进到 `baseBranch`/main，也不默认替用户合并主分支。`cordis.patch.yml` 的 OmniAgent lead persona 写明了同样的交付要求。
 
 ---
 
@@ -252,7 +260,7 @@ ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register(
 
 ## 9. 辅助对话与「继续」
 
-**辅助对话**（面板右上角）给当前会话 fork 出一个子代理（`startActivation` + `provider: 'fork'`，继承全量上下文），以「子代理对话」的资源形式开在右栏 pane 里；它带角色提示词，默认只回答问题、读代码、看工单。
+**辅助对话**（面板右上角）把当前会话**完整复制成一份普通会话**：拿到全量上下文，**不发任何消息**，用户主动发言之前不动；复制完成后在**右侧边栏**以会话聊天标签打开（根会话地址，无子代理查询串）。
 
 ```
 POST /omniagent/api/aux { sessionId }
@@ -263,17 +271,20 @@ POST /omniagent/api/aux { sessionId }
         setup = 挂回源会话的预设与模型选择
   → workspace.attachSession(childId)                   // 与源会话同工作区，可重新打开
   → 记录 childId，返回
-客户端：
-  → ctx.uiWorkspace.openSession(childId)               // 作为普通会话打开
+客户端（面板按钮与「辅助对话（副本）」列表的「打开」走同一个 openAuxiliaryChat）：
+  → await ctx.sessions.refresh()                        // 新副本先进入会话列表
+  → ctx.sidebarRight.openResource(
+      `dsh-resource://subagentchat/session/${encodeURIComponent(childId)}`,
+      { kind: 'subagentchat', preferNewPane: true })    // 右侧边栏的会话聊天标签（根会话地址，无查询串）
 ```
 
-**用 `ctx.subagents.startActivation`（fork）而不是自己造会话**：DSH 的 fork 子代理正是「继承上下文、能在旁边追问」的官方语义，子代理由运行时管理（可 `send_message` 追问、可继续/中断），面板只需把资源打开。早期版本曾直接复制会话（`seed` + `inheritedEventCount`），但那不是子代理，追问和中断都只能靠普通会话，已被替换。
+**为什么不用 `ctx.subagents.startActivation`**：DSH 的子代理 API 的 `prompt` 是必填的初始消息，`manager.startLocal` 会把它投进子会话收件箱并 `wake()`，所以每开一次辅助对话都会**自动触发一轮模型调用**。本插件只想复制上下文，故直接建会话（`seed` + `inheritedEventCount` 就是 fork 的语义：`session/end-seed` 标记继承边界，开放的尾部补 `forked` 结束事件）。
 
 **为什么没有 `/compact`**：复制出来的就是完整上下文，压缩会把它削掉，与"辅助对话要有完整上下文"冲突；也因此不再需要客户端在子会话上执行命令。
 
-**为什么是普通会话而不是子代理**：客户端给会话挂上子代理地址（`SubagentAddress`）后，所有 prompt 会改走 `remote.subagents.prompt`，而复制出来的会话不在任何子代理树里，提问会失败。所以它按普通会话打开，prompt 走常规通道，只有用户真正发消息时才产生模型调用。
+**为什么在右侧边栏、又为什么用根会话地址**：DSH 的 `subagentchat` 资源就是「会话聊天」标签。带 `?parent=…&mode=…` 查询串的是子代理地址（`subagentChatAddress`）；不带查询串的 `dsh-resource://subagentchat/session/<id>` 是根会话地址（`sessionChatAddress`），DSH 的 `parseSubagentChatAddress` 遇到空查询串直接返回会话 id，客户端据此按普通会话保留引用。副本本身就是普通会话（`meta.parentSession` 只记来源，没有 `origin: 'subagent'`，`sessions.subagentAddress` 不会把它当子代理），所以用根会话地址打开后 prompt 走常规通道，只有用户真正发消息时才产生模型调用；客户端也不会把它挂上 `SubagentAddress` 改走 `remote.subagents.prompt`。关闭这个右侧栏标签只释放会话引用，不影响主会话。打开只调 `ctx.sidebarRight.openResource`，不调用 `ctx.uiWorkspace.openSession`，不会替换主会话区。
 
-面板里的「辅助对话（副本）」区列出开过的 fork 子代理，点「打开」回到那份子代理对话。
+面板里的「辅助对话（副本）」区列出开过的副本，点「打开」走同一条右侧栏打开路径（同样先 `sessions.refresh()` 再 `openResource`，不会再次复制）。
 
 **继续**（工单行）：当 DSH 因为报错/中断停下、但任务没完成时，点它等于「给该动的角色发一条消息让它接着做」：
 
@@ -366,8 +377,10 @@ feature_config role=reviewer  prompt="..."
         ├─ accept  → accepted，通知主代理
         └─ reject  → changes_requested，**唤醒原开发者**（同一 worktree）
 开发者  再次 feature_claim（复用 worktree）→ 修 → submit
-主代理  feature_merge         → merging → merged，记录 mergeCommit
-        feature_release_status → ready + develop HEAD + MR 标题/正文/命令
+主代理  feature_merge         → 只合进 integrationBranch（develop），merging → merged，记录 mergeCommit
+        （全部工单合并后）feature_release_status
+                              → ready + 集成分支 HEAD + PR/MR 标题/正文；配置了 mrCommand 时必须 create_mr=true 执行它创建或获取 develop → main 的 PR
+        → 把 PR/MR 标题、正文、head 交给用户；主分支只通过 PR 合并，不由主代理本地合并或快进
 ```
 
 任何时刻需要人拍板：`feature_escalate` → 工单 `awaiting_human`，**其它工单继续跑**。
@@ -421,10 +434,10 @@ feature_config role=reviewer  prompt="..."
 
 ```bash
 cd ~/project/cloudomni/dsh-omni-agent
-npm test        # 66 项
+npm test        # 67 项
 ```
 
-覆盖：状态迁移与 CAS、角色校验、打回重开、通知投递与失败降级、Git 合并与冲突回滚、**工单按会话隔离与总览接口**、**继续接口**、**辅助对话：只复制上下文、不发消息、不压缩**、**会话行标记**、时间显示、中英文案、工单行按钮 → `subagentAddress` → `openSession` 的跳转路径、总览行 → 打开对应会话，以及三文档任务包（文档哈希/条目 id、设计确认门禁、任务依赖、测试报告/三文档验收、任务包卡片）。
+覆盖：状态迁移与 CAS、角色校验、打回重开、通知投递与失败降级、Git 合并与冲突回滚、**工单按会话隔离与总览接口**、**继续接口**、**辅助对话：只复制上下文、不发消息、不压缩、面板按钮与副本列表都先 refresh 再以无查询串的根会话地址在右侧边栏打开（不调 `uiWorkspace.openSession`、不用 `subagentAddress`）**、**会话行标记**、时间显示、中英文案、工单行按钮 → `subagentAddress` → `openSession` 的跳转路径、总览行 → 打开对应会话，以及三文档任务包（文档哈希/条目 id、设计确认门禁、任务依赖、测试报告/三文档验收、任务包卡片）。
 
 在线检查：
 

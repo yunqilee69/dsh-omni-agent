@@ -110,18 +110,20 @@ test('one conversation asks for its own board, and the overview lists every boar
   const opened = []
   const compacted = []
   const resources = []
+  const order = []
+  const addressLookups = []
   const ctx = {
     effect: (setup) => setup(),
     sessions: {
       list: { getSnapshot: () => ({ ids: ['session-a'], byId: { 'session-a': { id: 'session-a', projectionValues: { agentPreset: 'omniagent' } } } }), subscribe: () => () => {} },
-      subagentAddress: (id) => (id === 'aux-child' || id === 'session-copy'
-        ? { parentSessionId: 'session-a', childSessionId: id, mode: 'continuable' }
-        : undefined),
-      refresh: async () => {},
+      subagentAddress: (id) => {
+        addressLookups.push(id)
+        return { parentSessionId: 'session-a', childSessionId: id, mode: 'continuable' }
+      },
+      refresh: async () => { order.push('refresh') },
     },
     remote: { commands: { execute: async (childId, text) => { compacted.push([childId, text]); return { ok: true } } } },
-    uiWorkspace: { openSession: (target) => opened.push(target) },
-    sidebarRight: { openResource: (resource, options) => resources.push([resource, options]) },
+    uiWorkspace: { openSession: (target) => { opened.push(target); order.push('openSession') } },
     locale: {
       register: (namespace, values) => { dictionaries.push({ namespace, values }); return () => {} },
       bind: (namespace) => (key, values = {}) => {
@@ -130,7 +132,10 @@ test('one conversation asks for its own board, and the overview lists every boar
         return template.replace(/\{(\w+)\}/g, (match, name) => name in values ? String(values[name]) : match)
       },
     },
-    sidebarRight: { mounted: { getSnapshot: () => 'session-a', subscribe: () => () => {} }, openResource: (resource, options) => resources.push([resource, options]) },
+    sidebarRight: {
+      mounted: { getSnapshot: () => 'session-a', subscribe: () => () => {} },
+      openResource: (resource, options) => { resources.push([resource, options]); order.push('openResource') },
+    },
     slots: {
       inject: (name, callback) => callback(),
       register: (registration, component) => { slots.push({ registration, component }); return () => {} },
@@ -145,19 +150,47 @@ test('one conversation asks for its own board, and the overview lists every boar
   panelBoard(slots, t, { payload: { tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } } })
   assert.ok(requested.includes('/omniagent/api/board?session=session-a'))
 
-  // 辅助对话：Host fork 出子代理 → 以子代理对话的形式开在右栏 pane
+  // 辅助对话：Host 复制会话（不自动发消息）→ 以根会话地址开在右侧边栏的会话聊天标签，不压缩
+  const rootChatAddress = 'dsh-resource://subagentchat/session/session-copy'
+  const sidebarOpen = [[rootChatAddress, { kind: 'subagentchat', preferNewPane: true }]]
+  const resetAuxObservations = () => {
+    requested.length = 0
+    opened.length = 0
+    resources.length = 0
+    order.length = 0
+    addressLookups.length = 0
+  }
   const auxBoard = panelBoard(slots, t, { payload: { tickets: [], human: [], release: { ready: false, merged: 0, total: 0 } } })
   const auxButton = findNode(auxBoard, (node) => node.type === 'button' && node.props['data-open-auxiliary'] !== undefined)
 
   assert.ok(auxButton, 'the panel offers an auxiliary conversation')
-  requested.length = 0
-  resources.length = 0
+  resetAuxObservations()
   await auxButton.props.onClick()
-  assert.ok(requested.some((url) => url.endsWith('/omniagent/api/aux')), 'the panel asks the Host for a fork child')
-  assert.deepEqual(compacted, [], 'opening an auxiliary chat never compacts the parent')
-  assert.equal(resources.length, 1, 'the fork child opens beside the chat')
-  assert.match(resources[0][0], /^dsh-resource:\/\/subagentchat\/session\/session-copy\?parent=session-a/)
-  assert.deepEqual(resources[0][1], { kind: 'subagentchat', preferNewPane: true })
+  assert.ok(requested.some((url) => url.endsWith('/omniagent/api/aux')), 'the panel asks the Host for a context copy')
+  assert.deepEqual(order, ['refresh', 'openResource'], 'the session list refreshes first, then the copy opens in the right sidebar')
+  assert.deepEqual(resources, sidebarOpen, 'the copy opens as a root Session chat tab with no parent/mode query')
+  assert.equal(resources[0][0].includes('?'), false, 'the sidebar address carries no subagent query string')
+  assert.deepEqual(opened, [], 'the copy never replaces the main conversation area')
+  assert.deepEqual(addressLookups, [], 'the copy is not resolved through sessions.subagentAddress')
+  assert.deepEqual(compacted, [], 'opening a copy never compacts it, so the context stays complete')
+
+  // 面板里的「辅助对话（副本）」列表点「打开」走同一条右侧栏路径，不会再次复制
+  const auxListBoard = panelBoard(slots, t, {
+    payload: {
+      tickets: [], human: [], release: { ready: false, merged: 0, total: 0 },
+      auxiliary: [{ id: 'session-copy', createdAt: 1 }],
+    },
+  })
+  const auxOpen = findNode(auxListBoard, (node) => node.type === 'button' && flattenText(node).trim() === t('aux.open'))
+  assert.ok(auxOpen, 'the auxiliary copies list offers an open action')
+  resetAuxObservations()
+  await auxOpen.props.onClick()
+  assert.deepEqual(requested, [], 'reopening a listed copy does not ask the Host for another copy')
+  assert.deepEqual(order, ['refresh', 'openResource'], 'a listed copy refreshes first and opens in the right sidebar too')
+  assert.deepEqual(resources, sidebarOpen, 'a listed copy opens with the same query-less root Session chat address')
+  assert.deepEqual(opened, [], 'a listed copy never opens in the main conversation area')
+  assert.deepEqual(addressLookups, [], 'a listed copy is not resolved through sessions.subagentAddress')
+  assert.deepEqual(compacted, [], 'reopening a listed copy never compacts it')
 
 
   const main = slots.find((entry) => entry.registration.name === 'main')
